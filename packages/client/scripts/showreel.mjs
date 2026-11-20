@@ -8,6 +8,8 @@
 //   --client  where the pages come from: /viewer.html and the game. Default the server (a built client), or a Vite dev server such as
 //             http://localhost:5999 started with VITE_WS_URL=ws://localhost:9003.
 //   --only    thumbs | clips | posters (the clips' first frames again, from the files, without filming): only that half (the other half's files are kept). --name: only the asset with that name (t-shard -> shard).
+//   --demo    the demo filmed (default showcase).
+//   --set reddit  the Reddit app's splash clips instead (SHOWREEL.reddit, London): written to reddit/public/showreel/ with their own manifest; no thumbnails.
 //   --min-fps the least the page may draw while filming a clip (default 10); the capture is refused below it. 24 fps is what is encoded.
 //
 // Needs: playwright-core (already in node_modules; PLAYWRIGHT=<path> to use another copy), Google Chrome or Playwright's Chromium (CHROME_CHANNEL=chromium
@@ -48,6 +50,11 @@ export const SHOWREEL = {
     { name: 'buses',  caption: 'A bus route, riders at the stop', at: '-32.5,-1.5', dist: 13, yaw: 26, pitch: 30, hour: 14 },
     { name: 'river',  caption: 'River buses and boats', at: '31,48', dist: 20, yaw: 26, pitch: 32, hour: 15 },
   ],
+  /** the Reddit app's splash (reddit/public/splash.html): London, filmed with `--set reddit --demo london` */
+  reddit: [
+    { name: 'westminster', caption: 'Westminster: Parliament, the bridge and the Eye', at: '-17.5,4', dist: 15, yaw: 26, pitch: 34, hour: 15 },
+    { name: 'city', caption: 'The City at dusk: the Shard, the Gherkin and Tower Bridge', at: '-0.5,0', dist: 18, yaw: 26, pitch: 36, hour: 18.6 },
+  ],
 };
 const SECONDS = 9, XFADE = 0.5, FPS = 24, CLIP_W = 960, CLIP_H = 540;
 const POSTER_W = 640, POSTER_H = 360; // shown at most 340 CSS px wide, so 2x
@@ -62,8 +69,11 @@ const SERVER = opt('server', 'http://localhost:9003').replace(/\/$/, '');
 const CLIENT = opt('client', SERVER).replace(/\/$/, '');
 const ONLY = opt('only', '');
 const NAME = opt('name', '');
+const SET = opt('set', '');
+const DEMO = opt('demo', SET === 'reddit' ? 'london' : 'showcase');
+const CLIPS = SET === 'reddit' ? SHOWREEL.reddit : SHOWREEL.clips;
 const MIN_FPS = Number(opt('min-fps', '10')); // frames a second the page must manage while filming (12 is fine, 24 is smooth); a slower capture is refused, not shipped as a slideshow
-const OUT = fileURLToPath(new URL('../src/showreel/', import.meta.url));
+const OUT = fileURLToPath(new URL(SET === 'reddit' ? '../../../reddit/public/showreel/' : '../src/showreel/', import.meta.url));
 mkdirSync(OUT, { recursive: true });
 const TMP = mkdtempSync(join(tmpdir(), 'showreel-'));
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
@@ -127,23 +137,23 @@ async function thumbs() {
 
 // ---- clips -----------------------------------------------------------------------------------------------------------------------
 
-async function showcaseReady() {
-  await fetch(`${SERVER}/api/demos/showcase/start`, { method: 'POST' }).catch(() => {});
+async function demoReady() {
+  await fetch(`${SERVER}/api/demos/${DEMO}/start`, { method: 'POST' }).catch(() => {});
   for (let i = 0; i < 400; i++) {
     const j = await (await fetch(`${SERVER}/api/demos`, { cache: 'no-store' })).json();
-    const d = j.demos?.find((x) => x.id === 'showcase');
+    const d = j.demos?.find((x) => x.id === DEMO);
     if (d?.status === 'running') return;
-    if (i % 10 === 0) console.log(`  showcase ${d?.status ?? '?'} ${d?.fill !== undefined ? Math.round(d.fill * 100) + '%' : ''}`);
+    if (i % 10 === 0) console.log(`  ${DEMO} ${d?.status ?? '?'} ${d?.fill !== undefined ? Math.round(d.fill * 100) + '%' : ''}`);
     await new Promise((r) => setTimeout(r, 3000));
   }
-  throw new Error('the showcase did not start within 20 minutes');
+  throw new Error(`${DEMO} did not start within 20 minutes`);
 }
 
 /** film one view: CDP screencast frames with their timestamps, resampled to FPS, loop-blended and encoded to VP9 under budget */
 async function film(c) {
   const page = await browser.newPage({ viewport: { width: CLIP_W, height: CLIP_H }, deviceScaleFactor: 1 });
   watch(page);
-  const q = new URLSearchParams({ demo: 'showcase', name: 'Showreel', at: c.at, dist: String(c.dist), yaw: String(c.yaw), pitch: String(c.pitch), hour: String(c.hour), fx: '2' });
+  const q = new URLSearchParams({ demo: DEMO, name: 'Showreel', at: c.at, dist: String(c.dist), yaw: String(c.yaw), pitch: String(c.pitch), hour: String(c.hour), fx: '2' });
   await page.goto(`${CLIENT}/?${q}`, { waitUntil: 'domcontentloaded', timeout: 180000 });
   await page.waitForFunction(() => window.msc?.net?.connected && window.msc.world.me, null, { timeout: 180000, polling: 1000 });
   await page.addStyleTag({ content: '#ui > *, #perf, #markLabels, #roadChip, #roadChip2 { visibility: hidden !important; }' });
@@ -204,7 +214,7 @@ async function film(c) {
     if (bytes <= BUDGET.clip) break;
   }
   if (bytes > BUDGET.clip) { rmSync(webm, { force: true }); throw new Error(`clip ${c.name} stays over ${kb(BUDGET.clip)} (${kb(bytes)} at crf 46)`); }
-  report.push({ file: `c-${c.name}.webm`, what: `showcase at ${c.at} dist ${c.dist} yaw ${c.yaw} pitch ${c.pitch} ${c.hour}:00; ${frames.length} frames captured (${fps.toFixed(0)} fps), ${FPS} fps out, crf ${crf}`, bytes });
+  report.push({ file: `c-${c.name}.webm`, what: `${DEMO} at ${c.at} dist ${c.dist} yaw ${c.yaw} pitch ${c.pitch} ${c.hour}:00; ${frames.length} frames captured (${fps.toFixed(0)} fps), ${FPS} fps out, crf ${crf}`, bytes });
   poster(c);
 }
 
@@ -217,10 +227,10 @@ function poster(c) {
 }
 
 async function clips() {
-  if (ONLY === 'posters') { for (const c of SHOWREEL.clips) if (!NAME || NAME === c.name) poster(c); return; }
-  console.log('starting the showcase');
-  await showcaseReady();
-  for (const c of SHOWREEL.clips) {
+  if (ONLY === 'posters') { for (const c of CLIPS) if (!NAME || NAME === c.name) poster(c); return; }
+  console.log(`starting ${DEMO}`);
+  await demoReady();
+  for (const c of CLIPS) {
     if (NAME && NAME !== c.name) continue;
     console.log(`filming ${c.name}`);
     await film(c);
@@ -230,11 +240,11 @@ async function clips() {
 // ---- go --------------------------------------------------------------------------------------------------------------------------
 
 try {
-  if (ONLY === '' || ONLY === 'thumbs') await thumbs();
+  if (SET !== 'reddit' && (ONLY === '' || ONLY === 'thumbs')) await thumbs();
   if (ONLY !== 'thumbs') await clips();
   writeFileSync(`${OUT}manifest.json`, JSON.stringify({
-    thumbs: SHOWREEL.thumbs.map(({ name, caption }) => ({ name, caption })),
-    clips: SHOWREEL.clips.map(({ name, caption }) => ({ name, caption })),
+    ...(SET === 'reddit' ? {} : { thumbs: SHOWREEL.thumbs.map(({ name, caption }) => ({ name, caption })) }),
+    clips: CLIPS.map(({ name, caption }) => ({ name, caption })),
   }, null, 1) + '\n');
   const files = readdirSync(OUT).filter((f) => /\.(webp|webm)$/.test(f));
   const total = files.reduce((a, f) => a + sizeOf(join(OUT, f)), 0);

@@ -10,18 +10,20 @@ import {
   Endpoint,
   EndpointMethod,
   type ErrorRsp,
-  type GetCounterRsp,
-  type IncCounterReq,
-  type IncCounterRsp,
   type ProbeReq,
   type ProbeRsp,
+  type SaveData,
+  type SavePutReq,
+  type SaveRemoveReq,
+  type SavesListRsp,
 } from '../shared/api.ts'
-import {dbGetCounter, dbIncCounter} from './db.ts'
+import {getSave, HttpError, listSaves, putSave, removeSave} from './saves.ts'
 
 type AnyRsp =
-  | GetCounterRsp
-  | IncCounterRsp
   | ProbeRsp
+  | SavesListRsp
+  | SaveData
+  | {ok: true}
   | UiResponse
   | TriggerResponse
   | ErrorRsp
@@ -33,6 +35,14 @@ export async function onReq(
   try {
     await route(reqMsg, rspMsg)
   } catch (err) {
+    if (err instanceof HttpError) {
+      writeJson<ErrorRsp>(
+        err.status,
+        {error: err.message, status: err.status},
+        rspMsg,
+      )
+      return
+    }
     const msg = `server error; ${err instanceof Error ? err.stack : err}`
     console.error(msg)
     writeJson<ErrorRsp>(500, {error: msg, status: 500}, rspMsg)
@@ -43,7 +53,8 @@ async function route(
   reqMsg: IncomingMessage,
   rspMsg: ServerResponse,
 ): Promise<void> {
-  const endpoint = reqMsg.url?.slice(1) as Endpoint
+  const url = new URL(reqMsg.url ?? '/', 'http://x')
+  const endpoint = url.pathname.slice(1) as Endpoint
   const method = EndpointMethod[endpoint]
 
   let rsp: AnyRsp
@@ -51,11 +62,17 @@ async function route(
     rsp = {error: 'not found', status: 404}
   } else {
     switch (endpoint) {
-      case Endpoint.GetCounter:
-        rsp = await routeGetCounter()
+      case Endpoint.Saves:
+        rsp = await listSaves()
         break
-      case Endpoint.IncCounter:
-        rsp = await routeInc(reqMsg)
+      case Endpoint.SaveGet:
+        rsp = await getSave(url.searchParams.get('slot') ?? '')
+        break
+      case Endpoint.SavePut:
+        rsp = await putSave(await readJson<SavePutReq>(reqMsg))
+        break
+      case Endpoint.SaveRemove:
+        rsp = await removeSave((await readJson<SaveRemoveReq>(reqMsg)).slot)
         break
       case Endpoint.Probe:
         rsp = await routeProbe(reqMsg)
@@ -76,27 +93,19 @@ async function route(
   writeJson<PartialJsonValue>('status' in rsp ? rsp.status : 200, rsp, rspMsg)
 }
 
-async function routeGetCounter(): Promise<GetCounterRsp> {
-  const t3 = context.postId
-  if (!t3) throw Error('no t3')
-  return {count: await dbGetCounter(t3)}
-}
-
-async function routeInc(reqMsg: IncomingMessage): Promise<IncCounterRsp> {
-  const t3 = context.postId
-  if (!t3) throw Error('no t3')
-  const req = await readJson<IncCounterReq>(reqMsg)
-  return {count: await dbIncCounter(t3, req.amount)}
-}
-
 async function routeProbe(reqMsg: IncomingMessage): Promise<ProbeRsp> {
   const req = await readJson<ProbeReq>(reqMsg)
-  console.log(`[probe] ${req.kind} +${req.at}ms user=${context.userId ?? 'logged-out'} ${JSON.stringify(req.data)}`)
+  console.log(
+    `[probe] ${req.kind} +${req.at}ms user=${context.userId ?? 'logged-out'} ${JSON.stringify(req.data)}`,
+  )
   return {ok: true}
 }
 
+/** the title of the posts the app makes (on install, and from the community menu) */
+const POST_TITLE = 'Civitas: build a city where every citizen lives a life'
+
 async function routeMenuNewPost(): Promise<UiResponse> {
-  const post = await reddit.submitCustomPost({title: context.appSlug})
+  const post = await reddit.submitCustomPost({title: POST_TITLE})
   return {
     showToast: {text: `Post ${post.id} created.`, appearance: 'success'},
     navigateTo: post.url,
@@ -104,7 +113,7 @@ async function routeMenuNewPost(): Promise<UiResponse> {
 }
 
 async function routeAppInstall(): Promise<TriggerResponse> {
-  await reddit.submitCustomPost({title: context.appSlug})
+  await reddit.submitCustomPost({title: POST_TITLE})
   return {}
 }
 

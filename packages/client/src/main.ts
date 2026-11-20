@@ -51,6 +51,7 @@ import { buildAtlas } from './render/atlas';
 import { buildingMaterial, groundMaterial as makeGroundMaterial, sceneUniforms } from './render/materials';
 import { Input, DEV_TOOLS, structureTool, type Rect, type ToolId } from './input';
 import { UI } from './ui';
+import { fitTopBar } from './topbar';
 import { ContextMenu } from './contextmenu';
 import { Onboarding } from './onboarding';
 import { Reveal, readPref, writePref } from './reveal';
@@ -1742,6 +1743,7 @@ async function signedJoin(s: SignIn) {
   await s.signIn();
   net.connect(name, s.token);
 }
+fitTopBar(); // after every chip is in the bar, the local controls included: a narrow window moves the least-used into a menu
 if (params.has('map')) mapMode.set(true); // ?map opens on the world map
 if (signIn) void signedJoin(signIn);
 else if (autoName) void connect(autoName);

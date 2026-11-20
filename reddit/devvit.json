@@ -4,7 +4,8 @@
   "post": {
     "entrypoints": {
       "default": {
-        "entry": "splash.html"
+        "entry": "splash.html",
+        "height": "tall"
       },
       "game": {
         "entry": "play/index.html"
@@ -15,8 +16,8 @@
   "menu": {
     "items": [
       {
-        "label": "[Civitas spike] New Post",
-        "description": "Create a new Civitas spike post.",
+        "label": "[Civitas] New Post",
+        "description": "Create a new Civitas post.",
         "location": "subreddit",
         "endpoint": "/internal/on/menu/new-post"
       }

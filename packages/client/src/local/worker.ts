@@ -1,5 +1,6 @@
 import { Gate, LocalHost, type SaveStore } from './host';
 import { openSaves } from './idb';
+import { openRemoteSaves, RemoteSavesRefused } from './remote';
 import type { PortLike } from '../../../server/src/local/core';
 
 /**
@@ -12,19 +13,34 @@ const gate = new Gate(scope);
 let started = false;
 
 scope.addEventListener('message', (ev) => {
-  const d = ev.data as { ctl?: string; devTools?: boolean };
+  const d = ev.data as { ctl?: string; devTools?: boolean; remoteSaves?: string };
   if (started || !d || d.ctl !== 'init') return;
   started = true;
-  void start(!!d.devTools);
+  void start(!!d.devTools, d.remoteSaves);
 });
 
-async function start(devTools: boolean) {
+/** The page's server keeps saves (the Reddit app, local/remote.ts) when it names an endpoint; else, or when refused, IndexedDB. */
+async function openStore(remote: string | undefined): Promise<SaveStore> {
+  if (remote) {
+    try {
+      const r = await openRemoteSaves(remote);
+      scope.postMessage({ ctl: 'identity', user: r.user, remote: true });
+      return r.store;
+    } catch (e) {
+      const why = e instanceof RemoteSavesRefused ? 'Log in to Reddit to keep your city between visits.' : `Saving to the server is off (${(e as Error).message}), so this city lives in this browser for now.`;
+      scope.postMessage({ ctl: 'error', msg: why });
+    }
+  }
+  return openSaves();
+}
+
+async function start(devTools: boolean, remoteSaves?: string) {
   if (!(await lock())) {
     scope.postMessage({ ctl: 'error', fatal: true, msg: 'Civitas is already running in another tab of this browser. Close it, then reload this one.' });
     return;
   }
   let store: SaveStore | null = null;
-  try { store = await openSaves(); }
+  try { store = await openStore(remoteSaves); }
   catch (e) { scope.postMessage({ ctl: 'error', msg: `Saves are off in this browser (${(e as Error).message}); export the city to keep it` }); }
   const host = new LocalHost(gate, store, { devTools });
   try { await host.boot(); }

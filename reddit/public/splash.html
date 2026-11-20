@@ -3,30 +3,187 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Splash</title>
+    <title>Civitas</title>
     <link rel="modulepreload" href="splash.js">
+    <link rel="preload" as="image" href="showreel/c-westminster.webp">
     <style>
+    :root {
+      --ink: #eef2f6;
+      --dim: #b7c0cc;
+      --accent: #62d2a2;
+      --accent-ink: #0b1a13;
+      --bg: #0e1116;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    html,
     body {
       margin: 0;
-      width: 100dvw;
-      height: 100dvh;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    body {
+      font:
+        15px / 1.4 system-ui,
+        -apple-system,
+        'Segoe UI',
+        sans-serif;
       overflow: hidden;
-      display: grid;
-      place-items: center;
+      position: relative;
+    }
+    .reel {
+      position: absolute;
+      inset: 0;
+    }
+    .reel img,
+    .reel video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transition: opacity 0.8s ease;
+    }
+    .reel video {
+      opacity: 0;
+    }
+    .reel video.on {
+      opacity: 1;
+    }
+    .shade {
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(
+          to bottom,
+          rgba(14, 17, 22, 0.55) 0%,
+          rgba(14, 17, 22, 0) 28%
+        ),
+        linear-gradient(
+          to top,
+          rgba(14, 17, 22, 0.92) 0%,
+          rgba(14, 17, 22, 0.6) 34%,
+          rgba(14, 17, 22, 0) 62%
+        );
+    }
+    header {
+      position: absolute;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.6rem;
+      font-weight: 750;
+      letter-spacing: 0.01em;
+      color: var(--accent);
+      text-shadow: 0 1px 8px rgba(0, 0, 0, 0.5);
+    }
+    .where {
+      font-size: 0.82rem;
+      color: var(--dim);
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
     }
     main {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 16px;
       display: grid;
-      gap: 1rem;
-      justify-items: center;
+      gap: 10px;
+      justify-items: start;
+    }
+    .pitch {
+      margin: 0;
+      max-width: 34rem;
+      font-size: 1rem;
+      color: var(--ink);
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+    }
+    .caption {
+      margin: 0;
+      font-size: 0.8rem;
+      color: var(--dim);
+      min-height: 1.2em;
+    }
+    .row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    #start-btn {
+      font:
+        650 1.05rem system-ui,
+        sans-serif;
+      color: var(--accent-ink);
+      background: var(--accent);
+      border: 0;
+      border-radius: 999px;
+      padding: 0.65rem 1.8rem;
+      cursor: pointer;
+      box-shadow: 0 4px 18px rgba(98, 210, 162, 0.35);
+    }
+    #start-btn:hover {
+      filter: brightness(1.08);
+    }
+    #start-btn:focus-visible {
+      outline: 3px solid var(--ink);
+      outline-offset: 2px;
+    }
+    .note {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--ink);
+      background: rgba(14, 17, 22, 0.7);
+      border-radius: 8px;
+      padding: 0.5rem 0.75rem;
+    }
+    @media (max-width: 420px) {
+      .pitch {
+        font-size: 0.92rem;
+      }
+      h1 {
+        font-size: 1.35rem;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .reel video {
+        display: none;
+      }
     }
     </style>
   </head>
   <body>
+    <div class="reel" aria-hidden="true">
+      <img id="poster" src="showreel/c-westminster.webp" alt="">
+    </div>
+    <div class="shade"></div>
+    <header>
+      <h1>Civitas</h1>
+      <span class="where">A city builder with a living simulation</span>
+    </header>
     <main>
-      <h1 style="font: 600 2rem system-ui; margin: 0">Civitas</h1>
-      <p id="blurb" style="font: 1rem system-ui; margin: 0; text-align: center">Build a city and watch its people live in it.</p>
-      <button id="start-btn" type="button" style="font: 600 1.1rem system-ui; padding: .6rem 1.6rem">Play</button>
-      <p id="mobile-note" hidden style="font: .95rem system-ui; margin: 0; text-align: center; max-width: 20rem">Civitas needs a mouse and a big screen for now. Open this post on a computer to play.</p>
+      <p class="caption" id="caption">
+        London in Civitas · Westminster: Parliament, the bridge and the Eye
+      </p>
+      <p class="pitch">
+        Buy land, zone it, lay roads and rails. Every citizen has a home, a job
+        and a commute, and sits in whatever traffic you leave them.
+      </p>
+      <div class="row">
+        <button id="start-btn" type="button">Play</button>
+        <p id="mobile-note" class="note" hidden>
+          Civitas needs a mouse and a big screen for now. Open this post on a
+          computer to play.
+        </p>
+      </div>
     </main>
     <script src="splash.js" type="module"></script>
   </body>

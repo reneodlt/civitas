@@ -2,11 +2,11 @@
   "private": true,
   "name": "civitas-world",
   "version": "0.0.0",
-  "license": "BSD-3-Clause",
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "build": "npm run copy:civitas && npm run build:client -- --metafile=dist/client.meta.json --minify && npm run build:server -- --metafile=dist/server.meta.json --minify",
-    "build:client": "esbuild --bundle --log-level=warning --sourcemap=linked --target=es2023 --format=esm --outdir=public --platform=browser src/client/splash.ts src/client/game.ts",
+    "build:client": "esbuild --bundle --log-level=warning --sourcemap=linked --target=es2023 --format=esm --outdir=public --platform=browser src/client/splash.ts",
     "build:server": "esbuild --bundle --log-level=warning --sourcemap=linked --target=es2023 --format=cjs --outdir=dist/server --platform=node src/server/index.ts",
     "clean": "rm -rf dist/ public/*.js*",
     "format": "npm run lint -- --fix",
@@ -17,7 +17,8 @@
     "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test src/**/*.test.ts",
     "publish": "npm run clean && npm run build && devvit publish",
     "watch": "sh -c 'trap \"kill 0\" exit; npm run build:client -- --watch=forever& npm run build:server -- --watch=forever& wait' --",
-    "copy:civitas": "node scripts/copy-civitas.mjs"
+    "copy:civitas": "node scripts/copy-civitas.mjs",
+    "copy:civitas:probe": "node scripts/copy-civitas.mjs --probe"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.6",

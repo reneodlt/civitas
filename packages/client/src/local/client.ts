@@ -15,6 +15,8 @@ export class LocalGame {
   readonly worker: Worker;
   state: LocalState = { paused: false, speed: 1, sandbox: false };
   lastSaved: SaveMeta | null = null;
+  /** set when the page's server keeps the saves (local/remote.ts): the player's name there, e.g. their Reddit username */
+  identity: { user: string; remote: boolean } | null = null;
   onState: (s: LocalState) => void = () => {};
   onSaved: (meta: SaveMeta, ms: number) => void = () => {};
   onError: (msg: string, fatal: boolean) => void = (msg) => console.error(`local: ${msg}`);
@@ -32,7 +34,9 @@ export class LocalGame {
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'civitas-local' });
     this.worker.addEventListener('message', (ev) => this.receive(ev.data));
     this.worker.addEventListener('error', (ev) => this.onError(`The game crashed (${ev.message || 'worker error'}). Reload to continue from your last save.`, true));
-    this.worker.postMessage({ ctl: 'init', devTools: opts.devTools });
+    // a page whose server keeps saves says where (the Reddit app: reddit/scripts/copy-civitas.mjs); see local/remote.ts
+    const saves = document.querySelector<HTMLMetaElement>('meta[name="civitas-saves"]')?.content;
+    this.worker.postMessage({ ctl: 'init', devTools: opts.devTools, remoteSaves: saves ? new URL(saves, location.href).href : undefined });
     // a hidden tab saves and pauses (no battery spent on a city nobody watches); showing it again resumes
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -59,6 +63,7 @@ export class LocalGame {
       case 'saved': this.lastSaved = d.meta as SaveMeta; this.onSaved(this.lastSaved, Number(d.ms) || 0); return;
       case 'error': this.onError(String(d.msg), !!d.fatal); return;
       case 'switched': this.onSwitched(); return;
+      case 'identity': this.identity = { user: String(d.user), remote: !!d.remote }; return;
     }
   }
 

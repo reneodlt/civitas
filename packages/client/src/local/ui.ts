@@ -188,6 +188,11 @@ export class SavesDialog {
   /** where the saves live: size, whether the browser promises to keep them, and the app install */
   private async storage() {
     const sec = h('section', { class: 'store' }, h('h3', {}, 'Storage'));
+    const id = this.game.identity;
+    if (id?.remote) {
+      sec.append(h('p', { class: 'dim good' }, `Saves are kept with your account (${id.user}), so they follow you to any computer. Export a file to keep a copy of your own.`));
+      return sec;
+    }
     const nav = navigator.storage;
     let text = 'Saves are kept in this browser.';
     try {
@@ -254,7 +259,7 @@ export function mountLocalUi(game: LocalGame, toast: Toast, mayor: () => string)
   game.onSaved = (meta) => {
     savedAt.textContent = `saved ${new Date(meta.savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
     savedAt.title = `Saved ${new Date(meta.savedAt).toLocaleTimeString()} (${meta.label}, ${fmtBytes(meta.bytes)})`;
-    if (!noted) { noted = true; void persistNote(toast); }
+    if (!noted) { noted = true; if (!game.identity?.remote) void persistNote(toast); }
   };
   game.onError = (msg) => toast('error', msg);
 
@@ -323,6 +328,12 @@ export async function localLogin(game: LocalGame, form: HTMLElement, dialog: Sav
   if (online) links.after(h('a', { id: 'playOnline', href: `${location.pathname}?go`, class: 'online' }, 'Play on the online server instead'));
   try {
     const info = await game.info();
+    const id = game.identity; // known by now: the worker reports it before the game boots
+    if (id?.remote) {
+      if (lead) lead.textContent = 'Buy land, zone it, lay roads. Your citizens go wherever the jobs are, and sit in whatever traffic you leave them. Your city is saved to your account as you play.';
+      const input = form.querySelector<HTMLInputElement>('#nameInput');
+      if (input) input.value = id.user.slice(0, Number(input.maxLength) > 0 ? input.maxLength : 20);
+    }
     const saves = (await game.listSaves()).filter((s) => AUTO.test(s.slot)).sort((a, b) => b.savedAt - a.savedAt);
     const last = saves[0];
     if (last && (info.day > 0 || info.citizens > 0)) {

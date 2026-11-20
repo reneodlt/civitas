@@ -12,6 +12,17 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); o
 
 #top { position: absolute; top: 0; left: 0; right: 0; height: 40px; display: flex; align-items: center; gap: 18px; padding: 0 14px;
   background: var(--panel); border-bottom: 1px solid var(--line); backdrop-filter: blur(8px); }
+/* the top bar's overflow (topbar.ts): chips that do not fit wait in a menu under "more" */
+#topMore { position: relative; flex: none; }
+#topMore[hidden], #topMore .menu[hidden] { display: none; }
+#topMore .menu { position: absolute; right: 0; top: 34px; display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; backdrop-filter: blur(8px); z-index: 30; min-width: 150px; }
+#topMore .menu > * { margin: 0 !important; text-align: left; white-space: nowrap; }
+#top > * { flex-shrink: 0; white-space: nowrap; }
+@media (max-width: 1100px) { #top { gap: 10px; padding: 0 10px; } }
+/* a narrow bar (the Reddit app's expanded view): the figures without their words; the save time is on the saves chip's title */
+@media (max-width: 900px) { #top .lbl, #localSavedAt { display: none; } #heat { margin-left: 0; } #topMore { margin-left: auto; } }
+@media (max-width: 800px) { #who { display: none; } }
 #brand { font-weight: 700; letter-spacing: 0.04em; color: var(--accent); text-decoration: none; }
 /* the home page (landing.ts) is its own plain page: nothing of the game shows, and nothing of it has been loaded */
 body.landing #c, body.landing #ui, body.landing #login { display: none; }

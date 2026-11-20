@@ -404,7 +404,7 @@ export class UI {
       el.addEventListener('click', () => { this.ledgerOpen = !this.ledgerOpen; this.setMoney(this.money); });
     }
     const L = this.ledger, bal = chipBalance(L);
-    el.innerHTML = `treasury <b class="${n < 0 ? 'bad' : ''}">${n < 0 ? '−' : ''}${fmt(Math.abs(n))}</b>${bal ? ` <b class="${bal.v < 0 ? 'bad' : ''}">${bal.v >= 0 ? '+' : '−'}${fmt(Math.abs(bal.v))}</b>/day` : ''}`;
+    el.innerHTML = `<span class="lbl">treasury </span><b class="${n < 0 ? 'bad' : ''}">${n < 0 ? '−' : ''}${fmt(Math.abs(n))}</b>${bal ? ` <b class="${bal.v < 0 ? 'bad' : ''}">${bal.v >= 0 ? '+' : '−'}${fmt(Math.abs(bal.v))}</b>/day` : ''}`;
     el.title = L ? `${ledgerText(L)}\n(click for the ledger)` : 'Your treasury (the ledger arrives on the next game hour)';
     let box = document.getElementById('ledgerBox');
     if (!this.ledgerOpen || !L) { box?.remove(); return; }
@@ -438,7 +438,7 @@ export class UI {
       this.clockSeen = true;
       if (this.lightMode === 'live' && (h >= 20 || h < 6) && !this.onHint?.('night')) this.toast('info', "It's night in the city. The light chip at the top right holds the view at mid-afternoon; click it again to follow the clock");
     }
-    $('clock').innerHTML = `<b>${WEEKDAYS[day % DAYS_PER_WEEK]}</b> ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} <span style="opacity:.6">day ${day}</span>`;
+    $('clock').innerHTML = `<b>${WEEKDAYS[day % DAYS_PER_WEEK]}</b> ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} <span class="lbl" style="opacity:.6">day ${day}</span>`;
   }
   setWorldStats(s: { population: number; jobs: number; employed: number; moving: number; driving: number; outAndAbout: number; sites: number; chunks: number; vehicles: number; queued: number; speedPct: number; parked: number; migIn?: number; migOut?: number; migWaiting?: number }, players: number) {
     // players < 0: a local game, nobody else online
