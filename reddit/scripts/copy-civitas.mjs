@@ -13,7 +13,9 @@ const probe = process.argv.includes('--probe')
 const src = join(here, '../../packages/client/dist-local')
 const out = join(here, '../public/play')
 if (!existsSync(join(src, 'index.html'))) {
-  console.error(`no build at ${src}; run \`npm run build:local\` at the repo root first`)
+  console.error(
+    `no build at ${src}; run \`npm run build:local\` at the repo root first`,
+  )
   process.exit(1)
 }
 
@@ -35,7 +37,8 @@ html = html
     '<head>',
     `<head>\n  <meta name="civitas-saves" content="/api/saves">${probe ? '\n  <script src="./probe.js"></script>' : ''}`,
   )
-if (html === before) throw Error('index.html unchanged: has the build changed shape?')
+if (html === before)
+  throw Error('index.html unchanged: has the build changed shape?')
 if (/<script>/.test(html)) throw Error('an inline script is left in index.html')
 writeFileSync(join(out, 'index.html'), html)
 console.log(`copied ${src} -> ${out}${probe ? ' (with the probe)' : ''}`)

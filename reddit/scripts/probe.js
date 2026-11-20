@@ -6,21 +6,44 @@
     fetch('/api/probe', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({kind, at: Math.round(performance.now() - t0), data}),
+      body: JSON.stringify({
+        kind,
+        at: Math.round(performance.now() - t0),
+        data,
+      }),
     }).catch(() => {})
 
   let errors = 0
-  addEventListener('error', e => {
-    if (errors++ < 20) send('error', {msg: String(e.message || e.target?.src || e.target?.href || e), src: e.filename, line: e.lineno})
-  }, true)
+  addEventListener(
+    'error',
+    e => {
+      if (errors++ < 20)
+        send('error', {
+          msg: String(e.message || e.target?.src || e.target?.href || e),
+          src: e.filename,
+          line: e.lineno,
+        })
+    },
+    true,
+  )
   addEventListener('unhandledrejection', e => {
-    if (errors++ < 20) send('rejection', {msg: String(e.reason?.stack || e.reason)})
+    if (errors++ < 20)
+      send('rejection', {msg: String(e.reason?.stack || e.reason)})
   })
   addEventListener('securitypolicyviolation', e => {
-    if (errors++ < 20) send('csp', {directive: e.violatedDirective, blocked: e.blockedURI, policy: e.originalPolicy?.slice(0, 600)})
+    if (errors++ < 20)
+      send('csp', {
+        directive: e.violatedDirective,
+        blocked: e.blockedURI,
+        policy: e.originalPolicy?.slice(0, 600),
+      })
   })
 
-  const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Error('timeout')), ms))])
+  const timeout = (p, ms) =>
+    Promise.race([
+      p,
+      new Promise((_, rej) => setTimeout(() => rej(Error('timeout')), ms)),
+    ])
   const tryIt = async f => {
     try {
       return await timeout(Promise.resolve(f()), 3000)
@@ -41,7 +64,9 @@
     moduleWorker: await tryIt(
       () =>
         new Promise((res, rej) => {
-          const w = new Worker(new URL('./probe-worker.js', location.href), {type: 'module'})
+          const w = new Worker(new URL('./probe-worker.js', location.href), {
+            type: 'module',
+          })
           w.onmessage = e => {
             res(`ok ${JSON.stringify(e.data)}`)
             w.terminate()
@@ -62,10 +87,16 @@
           r.onerror = () => rej(r.error)
         }),
     ),
-    webLocks: await tryIt(() => (navigator.locks ? navigator.locks.request('civitas-probe', () => 'ok') : 'missing')),
+    webLocks: await tryIt(() =>
+      navigator.locks
+        ? navigator.locks.request('civitas-probe', () => 'ok')
+        : 'missing',
+    ),
     storageEstimate: await tryIt(async () => {
       const e = await navigator.storage?.estimate?.()
-      return e ? `${Math.round((e.usage ?? 0) / 1e6)}MB of ${Math.round((e.quota ?? 0) / 1e6)}MB` : 'missing'
+      return e
+        ? `${Math.round((e.usage ?? 0) / 1e6)}MB of ${Math.round((e.quota ?? 0) / 1e6)}MB`
+        : 'missing'
     }),
     localStorage: await tryIt(() => {
       localStorage.setItem('civitas-probe', '1')
@@ -94,10 +125,15 @@
   }
   requestAnimationFrame(tick)
   const iv = setInterval(() => {
-    send('fps', {fps: +(frames / 10).toFixed(1), longFrames: long, visible: document.visibilityState, canvas: (() => {
-      const c = document.getElementById('c')
-      return c ? `${c.width}x${c.height}` : 'none'
-    })()})
+    send('fps', {
+      fps: +(frames / 10).toFixed(1),
+      longFrames: long,
+      visible: document.visibilityState,
+      canvas: (() => {
+        const c = document.getElementById('c')
+        return c ? `${c.width}x${c.height}` : 'none'
+      })(),
+    })
     frames = 0
     long = 0
     if (++windows >= 5) clearInterval(iv)

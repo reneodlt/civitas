@@ -53,6 +53,11 @@ Needs Node 24.
    the app manifest and the third-party analytics tag, and adding the `civitas-saves` tag that points saves at this app's
    server.
 3. `npm run playtest` builds, uploads and installs on the playtest community; `npm run publish` files a review request.
+4. Without Reddit: `npm run build:client && npm run local` serves `public/` at http://localhost:4190/splash.html and answers
+   `/api/*` with the real server over an in-memory Redis, as a made-up logged-in player (`npm run local -- --logged-out` for
+   the logged-out path).
+5. `npm run copy:civitas:probe` instead of `copy:civitas` adds `probe.js` for a playtest: it reports what the webview allows
+   (workers, IndexedDB, WebGL), page errors and frame rate to the playtest log. Never publish with it.
 
 - `public/splash.html` + `src/client/splash.ts`: the post (inline view). The London loops in `public/showreel/` are filmed
   by `packages/client/scripts/showreel.mjs --set reddit` from the London sample city.

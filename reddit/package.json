@@ -18,7 +18,8 @@
     "publish": "npm run clean && npm run build && devvit publish",
     "watch": "sh -c 'trap \"kill 0\" exit; npm run build:client -- --watch=forever& npm run build:server -- --watch=forever& wait' --",
     "copy:civitas": "node scripts/copy-civitas.mjs",
-    "copy:civitas:probe": "node scripts/copy-civitas.mjs --probe"
+    "copy:civitas:probe": "node scripts/copy-civitas.mjs --probe",
+    "local": "node --experimental-strip-types --no-warnings scripts/dev-server.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.6",
