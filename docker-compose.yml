@@ -1,0 +1,33 @@
+# Your own Civitas server on this machine (docs/multiplayer.md, "Your own server"):
+#
+#   docker compose up        then open http://localhost:8080 and choose Multiplayer
+#
+# It runs the published image when CIVITAS_IMAGE names one, and otherwise builds it from this checkout.
+# The world is kept in the `civitas-data` volume, so it is still there after `docker compose down`
+# (`docker compose down -v` throws it away).
+services:
+  civitas:
+    image: ${CIVITAS_IMAGE:-civitas:local}
+    build:
+      context: .
+      args:
+        GIT_SHA: ${GIT_SHA:-local}
+    ports:
+      # this machine only. For friends on your network: "8080:8080", and give them http://<your-ip>:8080
+      - "127.0.0.1:8080:8080"
+    environment:
+      # a shared world with a charter for every mayor, and three the server plays so it is not empty
+      START: universe
+      MAYORS: "8"
+      BOTS: "3"
+      # No sign-in: whoever can reach the port joins by typing a mayor's name, and a name is not a password.
+      # That is right for one machine or a home network. On the internet set HANKO_API_URL (docs/accounts.md).
+      # Feedback from players is kept in the volume (/data/feedback.jsonl; `docker compose exec civitas npm run feedback` reads it).
+      # To open each as a GitHub issue as well, set both of these (docs/feedback.md):
+      FEEDBACK_GITHUB_REPO: ${FEEDBACK_GITHUB_REPO:-}
+      FEEDBACK_GITHUB_TOKEN: ${FEEDBACK_GITHUB_TOKEN:-}
+    volumes:
+      - civitas-data:/data
+    restart: unless-stopped
+volumes:
+  civitas-data:

@@ -133,6 +133,7 @@ body.landing #c, body.landing #ui, body.landing #login { display: none; }
 #signIn input + input { margin-top: 8px; }
 #signIn .devAuthTag { margin: 0 0 8px; font-size: 12px; color: #e8b04a; }
 #loginForm #signInNote { margin: 0 0 10px; color: var(--fg); }
+#loginForm #joinNote { margin: 0 0 10px; color: var(--danger); } /* a refused join, said on the card (ui.ts joinRefused) */
 #loginForm #signOut { background: transparent; color: var(--muted); font-weight: 400; text-decoration: underline; }
 #signIn hanko-auth { --color: var(--fg); --brand-color: var(--accent); --background-color: transparent; --font-family: inherit; }
 @media (max-width: 700px) {

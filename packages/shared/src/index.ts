@@ -52,6 +52,7 @@ export * from './education';
 export * from './policies';
 export * from './issues';
 export * from './ranks';
+export * from './universe';
 export * from './fires';
 export * from './adverts';
 export * from './news';

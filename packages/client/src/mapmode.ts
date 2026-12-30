@@ -6,6 +6,7 @@ import { CameraRig, MAP_PITCH, DIST_MAX, MAP_DIST_MIN, MAP_DIST_MAX } from './ca
 import type { MapInput } from './input';
 import { MapView, type MapMark } from './render/worldmap';
 import { eduTotals, eduIndexLabel } from './eduView';
+import { displayColour } from './ownerColour';
 
 /**
  * The world map mode (docs/world-map.md): Tab, the map chip, or zooming out past the 3D limit. Owns the map's camera
@@ -64,7 +65,7 @@ export class MapMode implements MapInput {
   }
 
   private onMsg(m: ServerMsg) {
-    if (m.t === 'welcome') { this.view.reset(m.seed); this.sel = []; this.splitFor = 0; }
+    if (m.t === 'welcome') { this.view.reset(m.seed, m.universe); this.sel = []; this.splitFor = 0; }
     else if (m.t === 'mapSector') this.view.applySector(m.sx, m.sy, m.v, m.c, m.l ?? 0);
     else if (m.t === 'lines') this.view.setBusLines(m.lines);
     else if (m.t === 'railLines') this.view.setRailLines(m.lines);
@@ -77,7 +78,7 @@ export class MapMode implements MapInput {
   private takeParcels() {
     this.parcelsStale = false;
     const w = this.d.world;
-    this.view.setParcels(w.parcels.values(), w.players);
+    this.view.setParcels(w.parcels.values(), w.players, w.me);
     this.sel = this.sel.filter((id) => w.parcels.has(id));
     if (this.splitFor && !w.parcels.has(this.splitFor)) this.splitFor = 0;
     this.refresh();
@@ -322,9 +323,9 @@ export class MapMode implements MapInput {
   private oneHtml(p: ParcelDTO) {
     const w = this.d.world, owner = w.players.get(p.owner), mine = w.mayEdit(p.owner);
     const est = this.estate(p), inEstate = est.length > 1;
-    const colour = p.color ?? owner?.color ?? 0xffffff;
+    const ownerColour = displayColour(owner?.color ?? 0xffffff), colour = p.color ?? ownerColour; // the owner's as the map draws it (ownerColour.ts)
     const swatches = [-1, ...PARCEL_COLOURS].map((c) => {
-      const cc = c < 0 ? owner?.color ?? 0xffffff : c, on = c < 0 ? p.color === undefined : p.color === c;
+      const cc = c < 0 ? ownerColour : c, on = c < 0 ? p.color === undefined : p.color === c;
       return `<button class="msw${on ? ' on' : ''}" data-act="colour" data-c="${c}" style="background:${hex(cc)}" title="${c < 0 ? 'the owner\'s colour' : 'this colour'}"></button>`;
     }).join('');
     return `<h2><span class="sw" style="background:${hex(colour)}"></span><span>${esc(p.name)}</span></h2>

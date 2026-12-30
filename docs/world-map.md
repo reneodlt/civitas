@@ -7,8 +7,9 @@ city for a flat, north-up map of the whole world. The ground is drawn from a com
 (one byte per tile, run-length coded) that the server caches per sector of 8×8 chunks and sends only for sectors whose
 version the client does not have. Chunks nobody has changed are not sent at all: the client draws them from the seed,
 as the server generates them. Parcels are drawn from the parcel list every client already has, as owner-coloured
-union outlines with names. On your own land the map manages parcels: **combine** adjacent parcels, **split** one along
-a line you drag, **rename** and **colour** it, and read its stats (area, buildings, population, jobs, book value).
+union outlines with a soft band inside them and names. On your own land the map manages parcels: **combine** adjacent
+parcels, **split** one along a line you drag, **rename** and **colour** it, and read its stats (area, buildings,
+population, jobs, book value).
 
 ## 1. Map mode
 
@@ -63,9 +64,25 @@ not listed are untouched: the client samples `makeTerrainSampler(seed)`, the ser
 
 ### Overlays
 
-- **Parcels**: a faint fill in the parcel's colour (its own if set, else the owner's), a ribbon of constant screen
-  width round each owner's land (`unionOutline` per owner, as in 3D) and a thinner one between that owner's estates
-  and lone parcels. The ribbons are rebuilt when the zoom changes by more than 15%.
+- **Parcels**: ownership is said at the edge, as on a political map, so the terrain, water and roads under owned land
+  stay as readable as anywhere else. Round each owner's land a ribbon of constant screen width in the owner's colour
+  on a thin dark edge (`unionOutline` per owner, as in 3D; your own a little stronger than anyone else's), a thinner
+  dark one between that owner's estates and lone parcels, and inside the ribbon a soft band of the owner's colour
+  that fades to nothing inward (`innerBand`, about 12 pixels wide at any zoom: its width steps through fixed sizes
+  in tiles as the map zooms). Under them a light fill (opacity 0.10) in the parcel's colour, its own if set (then
+  0.15: it was colour-coded on purpose), else the owner's; a selected parcel is filled 0.22 under its white outline.
+  The ribbons are rebuilt when the zoom changes by more than 15%, the bands when it crosses to another size.
+- **The 3D view** (`client/src/render/parcels.ts`) draws the same thing more quietly: the line round each owner's
+  land (0.22 tiles wide and strong round your own, 0.16 and quieter round anyone else's) and a band three tiles deep
+  inside it, most of its weight in the first tile. Nothing further in is tinted, so a town looks the same whoever's
+  it is; selecting a parcel draws its white outline and no fill. Only while the **Buy land** tool is out is all
+  owned land filled (0.10, fading in and out), so taken and free land read at once.
+- **Owners' colours** go through `displayColour` (`client/src/ownerColour.ts`) wherever a mayor is shown: these
+  lines and bands, the map's labels, the mayors panel, the name in the top bar, the home page's roster. It keeps the
+  hue and brings the lightness (OKLab L) into 0.62 to 0.88, so a colour reads as a thin line on grass and as text on
+  the dark panels alike; a colour already in that band is unchanged. The server deals new mayors only such colours
+  (`PALETTE` in `server/src/world.ts`), so this matters for older saves (navy, maroon, cream) and for whatever a demo
+  sets. A parcel's own colour, chosen on the map, is not touched.
 - **Labels** (HTML, never overlapping, biggest first): owner names over each owner's land when zoomed far out, estate
   and parcel names nearer, and line names (bus, rail, metro) at the middle of each route.
 - **Lines**: bus paths, rail and metro routes as ribbons in the line colour.

@@ -9,7 +9,7 @@
  */
 
 /** the chips that may move, the first to go first (problems and overlays last); the clock, money and local controls always stay */
-const ORDER = ['perfBtn', 'audioBtn', 'light', 'newsBtn', 'linesBtn', 'chartsBtn', 'eduHeat', 'adsBtn', 'policiesBtn', 'soundBtn', 'under', 'techBtn', 'mapBtn', 'problemsBtn', 'heat'];
+const ORDER = ['perfBtn', 'audioBtn', 'feedbackBtn', 'light', 'newsBtn', 'linesBtn', 'chartsBtn', 'eduHeat', 'adsBtn', 'policiesBtn', 'mayorsBtn', 'soundBtn', 'under', 'techBtn', 'mapBtn', 'problemsBtn', 'heat'];
 
 export function fitTopBar() {
   const found = document.getElementById('top');

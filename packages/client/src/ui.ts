@@ -1,5 +1,6 @@
 import { ROAD_COST, ZONE_COST, LAND_PRICE_PER_TILE, MAX_TAX, CIVIC_COST, Zone, KIND_NAMES, PRIORITY_NAMES, DAYS_PER_WEEK, isCivicId, familyOf, hasFeature, techFor, TECH, TECH_BY_ID, TRACK_NAMES, describeCondition, type ParcelDTO, type PlayerDTO, type BuildingInfo, type PersonRow, type PersonRef, type RoadInfo, type CitizenInfo, type SiteDTO, type FocusInfo, VALUE_NAMES } from '@msimcity/shared';
 import { TOOL_KINDS, DEV_TOOLS, type ToolId } from './input';
+import { displayCss } from './ownerColour';
 import { ROUNDABOUT_COST, FLYOVER_COST, MINI_ROUNDABOUT_COST, INTERCHANGE_COST, TURN_RULE_COST, PELICAN_COST, RUNWAY_COST, RAIL_COST, TICKS_PER_DAY, TICKS_PER_HOUR, type AirportLink, type AirportInfo, type GatewayInfo, type HarbourInfo } from '@msimcity/shared';
 import { railStationHtml, metroStationHtml } from './rail';
 import { stopHtml, busHtml } from './lines';
@@ -307,6 +308,28 @@ export class UI {
     });
   }
   hideLogin() { $('login').classList.add('hidden'); }
+  /**
+   * The server would not let that name in (the world is full, the name is a bot's or reserved): why, on the join card, which
+   * covers the toasts, and the form open again, a waiting card's included, for `again` to say hello with the next name.
+   */
+  joinRefused(msg: string, again: (name: string) => void) {
+    const form = $<HTMLFormElement>('loginForm'), input = $<HTMLInputElement>('nameInput');
+    let note = form.querySelector<HTMLParagraphElement>('#joinNote');
+    if (!note) { note = document.createElement('p'); note.id = 'joinNote'; note.setAttribute('role', 'alert'); input.before(note); }
+    note.textContent = msg;
+    $('login').classList.remove('hidden');
+    input.style.display = '';
+    const b = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    b.disabled = false; b.textContent = 'Join world';
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const name = input.value.trim();
+      if (!name) return;
+      localStorage.setItem('msimcity.name', name);
+      again(name);
+    };
+    input.focus();
+  }
 
   setTool(t: ToolId) {
     this.tool = t;
@@ -385,7 +408,8 @@ export class UI {
     if (!a) { a = document.createElement('button'); a.className = 'showall'; a.textContent = 'show every tool'; a.title = 'Show the tools you have not unlocked yet, greyed, and every chip in the top bar (remembered on this browser)'; a.onclick = () => this.onEverything?.(true); $('tools').appendChild(a); }
     a.classList.toggle('veiled', !veiling);
   }
-  setWho(name: string, color: number) { $('who').innerHTML = `<b style="color:#${color.toString(16).padStart(6, '0')}">${esc(name)}</b>`; }
+  /** your name in the top bar, in your colour as everything else shows it (ownerColour.ts: a dark colour would not read on the bar) */
+  setWho(name: string, color: number) { $('who').innerHTML = `<b style="color:${displayCss(color)}">${esc(name)}</b>`; }
   /** last ledger the server sent (it comes once a game hour, PlayerDTO.ledger) and whether its box is open */
   private ledger: LedgerDTO | null = null;
   private ledgerOpen = false;
@@ -484,7 +508,7 @@ export class UI {
     if (this.panelFor !== p.id) {
       this.panelFor = p.id;
       panel.innerHTML = `
-        <h2 class="phead"><span class="sw" style="background:#${(owner?.color ?? 0xffffff).toString(16).padStart(6, '0')}"></span><span id="pName"></span><button class="chip" id="pFold" title="fold the panel to its title">${this.parcelFolded ? '+' : '–'}</button><button class="chip" id="pClose" title="close (Esc)">✕</button></h2>
+        <h2 class="phead"><span class="sw" style="background:${displayCss(owner?.color ?? 0xffffff)}"></span><span id="pName"></span><button class="chip" id="pFold" title="fold the panel to its title">${this.parcelFolded ? '+' : '–'}</button><button class="chip" id="pClose" title="close (Esc)">✕</button></h2>
         <div id="pBody"${this.parcelFolded ? ' class="hidden"' : ''}>
         <div class="sub" id="pSub"></div>
         <table>

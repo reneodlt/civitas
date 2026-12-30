@@ -47,7 +47,7 @@ export class Ferry extends Timetabled {
   constructor(w: World, transit: Transit) {
     super(w, transit);
     this.env = { tile: (x, y) => w.peekTile(x, y), aux: (x, y) => w.auxAt(x, y), sub: (x, y) => w.subAt(x, y) };
-    const sample = makeTerrainSampler(w.seed);
+    const sample = makeTerrainSampler(w.seed, w.universe);
     // water no one has generated yet is still water: the grid falls back to the terrain (docs/boats.md section 2)
     this.water = { tile: (x, y) => w.peekTile(x, y) ?? packTile(sample(x, y), false, 0, 0), aux: (x, y) => w.auxAt(x, y) };
     this.grid = new WaterGrid(this.water);

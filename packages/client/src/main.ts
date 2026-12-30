@@ -55,10 +55,12 @@ import { fitTopBar } from './topbar';
 import { ContextMenu } from './contextmenu';
 import { Onboarding } from './onboarding';
 import { Reveal, readPref, writePref } from './reveal';
-import { GOAL_BY_ID } from '@msimcity/shared';
+import { GOAL_BY_ID, RANKS } from '@msimcity/shared';
 import { CameraMoment } from './moment';
 import { RanksUI } from './ranks';
 import { NewsUI, news } from './news';
+import { MayorsPanel } from './mayors';
+import { openFeedback } from './feedback';
 import { PowerClient } from './utilities';
 import { TvGuide } from './render/tv';
 import { setTvSource, tvDebug } from './render/interiors';
@@ -163,6 +165,8 @@ resize();
 
 // ---- url params: ?name= skips login, ?at=x,y&dist=n&yaw=deg&pitch=deg places the camera (camera.ts CameraShot), ?hour=h freezes lighting ---
 const params = new URLSearchParams(location.search);
+// ?ws= is host:port, and is also taken as people write it, ws://host:port: everything below (the socket, /api/perf, the test city's number) wants the bare host
+if (params.get('ws')) params.set('ws', params.get('ws')!.trim().replace(/^ws:\/\//i, '').replace(/\/+$/, ''));
 let startShot: CameraShot | null = urlShot(params);
 if (startShot) rig.setShot(startShot);
 if (params.get('hour')) { lighting.mode = 'fixed'; lighting.fixedHour = Number(params.get('hour')); }
@@ -186,23 +190,30 @@ function adaptQuality(dt: number) {
 // a public showcase (docs/demo.md "A public showcase"): the server says whether it is read-only (SPECTATE) and which demo a bare
 // page opens (DEFAULT_DEMO); asked before anything connects. A local game or a ?ws= server elsewhere has no such answer.
 const showcase = __LOCAL_ONLY__ || params.has('local') || params.get('ws') ? {} : await serverConfig();
-if (showcase.spectate) document.body.classList.add('spectate'); // no tool bar flashing up before the welcome confirms it
 // a showcase with a default demo shows only its allowed demos (the default and the warmed and kept cities: the server refuses to start the others):
 // ?demo=<other> opens the default like a bare page
 if (showcase.spectate && isDemoId(showcase.defaultDemo) && params.get('demo') && demoOf(params) !== showcase.defaultDemo && !(showcase.demos ?? []).includes(demoOf(params) ?? '')) {
   params.delete('demo');
   history.replaceState(null, '', `${location.pathname}?${params.size ? params : 'go'}${location.hash}`); // never an empty query: that is the home page
 }
+/** ?world: this server's live world and nothing else (entry.ts), so neither DEFAULT_DEMO nor DEFAULT_VIEW, which is that demo's shot, applies */
+const worldPage = params.has('world') && !params.get('demo') && !params.get('city') && !params.get('ws') && !params.has('local') && !__LOCAL_ONLY__;
+const defaultDemo = !worldPage && !params.get('demo') && !params.get('city') && isDemoId(showcase.defaultDemo) ? showcase.defaultDemo : null;
+// a demo map (?demo=<id>, tour.ts) is reached through this server's /demo-ws/<id>, which pipes to the demo's process
+const demoParam = demoOf(params) ?? defaultDemo;
+/** this page is on the server's own live world, not a demo, a test city, another server or a local game */
+const liveWorld = !demoParam && !testCityOf(params) && !params.get('ws') && !params.has('local') && !__LOCAL_ONLY__;
+/** only looking here: everywhere on a read-only showcase, except a live world that may be played beside its read-only demos (SPECTATE=demos: `live`) */
+const readOnly = !!showcase.spectate && !(liveWorld && showcase.live);
+if (readOnly) document.body.classList.add('spectate'); // no tool bar flashing up before the welcome confirms it
 // DEFAULT_VIEW: the opening shot of a bare page (no camera parameters, no ?demo=, ?city=: the world DEFAULT_DEMO or the live one), its hour
-// only when there is no ?hour; put on again at the first welcome, after a demo's tour has placed the camera on its welcome stop
-if (!startShot && !params.get('demo') && !params.get('city')) {
+// only when there is no ?hour; put on again at the first welcome, after a demo's tour has placed the camera on its welcome stop. Not in a
+// universe, where every mayor opens on their own town (the welcome's `home`, below)
+if (!startShot && !worldPage && !(liveWorld && showcase.universe) && !params.get('demo') && !params.get('city')) {
   startShot = parseShot(showcase.defaultView);
   if (startShot) rig.setShot(startShot);
   if (startShot?.hour !== undefined && !params.get('hour')) { lighting.mode = 'fixed'; lighting.fixedHour = startShot.hour; }
 }
-const defaultDemo = !params.get('demo') && !params.get('city') && isDemoId(showcase.defaultDemo) ? showcase.defaultDemo : null;
-// a demo map (?demo=<id>, tour.ts) is reached through this server's /demo-ws/<id>, which pipes to the demo's process
-const demoParam = demoOf(params) ?? defaultDemo;
 /** the guided tour, in a demo */
 let tour: TourPanel | null = null;
 const wsUrl = params.get('ws') ? `ws://${params.get('ws')}` : demoParam ? demoWsUrl(demoParam) : (import.meta.env.VITE_WS_URL
@@ -328,8 +339,12 @@ ui.roadClassName = () => (roadTool.roadClass ? classDef(roadTool.roadClass).titl
 ui.roadClassCost = () => classDef(roadTool.roadClass).cost;
 ui.roadClassChanged();
 
-net.onStatus = (ok) => { ui.setConn(ok); if (!ok) subscribed.clear(); };
+/** the server has welcomed this connection (a refused hello leaves the socket open and nobody in) */
+let welcomed = false;
+net.onStatus = (ok) => { ui.setConn(ok); if (!ok) { subscribed.clear(); welcomed = false; } };
 net.on('welcome', (m) => {
+  const first = !world.me; // not a reconnect, which leaves the camera where the player has it
+  welcomed = true;
   buildings.rotors.seed = m.seed;
   world.me = m.you;
   world.sandbox = !!m.sandbox;
@@ -341,7 +356,7 @@ net.on('welcome', (m) => {
   if (tour) tour.readOnly = world.spectate;
   world.applyPlayers(m.players);
   world.applyParcels(m.parcels);
-  world.start = m.start === 'frontier' ? 'frontier' : 'commons'; world.home = m.home ?? null;
+  world.start = m.start === 'frontier' ? 'frontier' : 'commons'; world.home = m.home ?? null; world.universe = m.universe ?? null;
   const me = world.myPlayer!;
   ui.setWho(me.name, me.color);
   ui.setMoney(me.money, me.ledger, me.fin);
@@ -351,7 +366,10 @@ net.on('welcome', (m) => {
   adPanel.show(me, onboarding.activeGoal === 'adverts');
   finance.show(me);
   ui.hideLogin();
+  // a universe's towns are far apart: a mayor opens on their own, at its road end, unless the address says where (?at=); a ?dist= or ?yaw= alone still holds
+  if (first && m.universe && m.home && startShot?.x === undefined) rig.setShot({ x: m.home[0] + 0.5, y: m.home[1] + 0.5, ...(mapMode.on ? {} : { dist: TOWN_DIST }) });
   if (startShot) { rig.setShot(startShot); startShot = null; } // the opening shot, once
+  mayors.update(m.players);
   for (const key of [...views.keys()]) dropView(key);
   subscribed.clear();
   streamChunks();
@@ -377,7 +395,8 @@ net.on('parcels', (m) => { world.applyParcels(m.parcels, m.removed); lights.inva
 net.on('players', (m) => {
   lights.invalidate(); roads.invalidate();
   world.applyPlayers(m.players);
-  onlineCount = m.players.filter((p) => p.online).length;
+  mayors.update(m.players);
+  onlineCount = m.players.filter((p) => p.online && !p.bot).length; // people: a bot is always on
   const me = world.myPlayer; if (me) { ui.setMoney(me.money, me.ledger, me.fin); ui.setLocks(me.tech); reveal.apply(); ui.showTech(me); policies.show(me); adPanel.show(me, onboarding.activeGoal === 'adverts'); finance.show(me); devPanel?.sync(!!me.devUnlimited); }
   world.parcelsDirty = true; refreshPanel(); mapMode.parcelsChanged();
 });
@@ -492,11 +511,13 @@ const overlayMenu = new OverlayMenu({
     net.send({ t: 'overlay', ch });
   },
 });
-/** "show me": a short smooth flight to a tile (the tour's easing), close enough to see the badge */
+/** how far off a whole young town is looked at (a 32×32 charter fills the window): a mayor's first sight of their own, and the roster's visits */
+const TOWN_DIST = 58;
+/** "show me": a short smooth flight to a tile (the tour's easing), close enough to see the badge, or ending `dist` away */
 let flight: { at: number; fx: number; fz: number; fd: number; tx: number; tz: number; td: number } | null = null;
-function flyTo(x: number, y: number) {
+function flyTo(x: number, y: number, dist = Math.min(Math.max(rig.dist, 22), 45)) {
   following = false;
-  flight = { at: performance.now(), fx: rig.target.x, fz: rig.target.z, fd: rig.dist, tx: x + 0.5, tz: y + 0.5, td: Math.min(Math.max(rig.dist, 22), 45) };
+  flight = { at: performance.now(), fx: rig.target.x, fz: rig.target.z, fd: rig.dist, tx: x + 0.5, tz: y + 0.5, td: dist };
 }
 function flyFrame(now: number) {
   if (!flight) return;
@@ -510,7 +531,12 @@ net.on('stats', (m) => {
   ui.setClock(m.day, m.dayFrac);
   ui.setWorldStats(m, local ? -1 : onlineCount); // -1: a local game has no one else online
 });
-net.on('toast', (m) => ui.toast(m.kind, m.msg));
+net.on('toast', (m) => {
+  // refused at the door (the world is full, a bot's name): the join card covers the toasts, so it says why itself (with sign-in the same comes as an
+  // `auth` message). A reconnect to a world that has started again can be refused too, and brings the card back
+  if (m.kind === 'error' && !welcomed) ui.joinRefused(m.msg, (name) => net.hello(name));
+  ui.toast(m.kind, m.msg);
+});
 // onboarding goals, advisor hints and the tech chip's pulse (onboarding.ts)
 /** the first-settlers camera moment (moment.ts, docs/first-five.md); never over a demo tour */
 const moment = new CameraMoment(rig, () => { following = false; });
@@ -551,6 +577,23 @@ ui.onEverything = (all) => { writePref(all); reveal.apply(); };
 ranks.onChange = () => reveal.apply();
 // the news (news.ts, docs/media.md): the news chip and panel, the ticker of breaking stories, a media centre's channel
 new NewsUI({ net, world, liveTick, flyTo: (x, y) => flyTo(x, y), headline: (h) => buildings.adverts.setNewsHeadline(h) });
+// the Feedback box (feedback.ts, docs/feedback.md): a chip in the top bar, in every mode; where the message goes is the server's to say
+{
+  const chip = document.createElement('button');
+  chip.id = 'feedbackBtn'; chip.className = 'chip'; chip.textContent = 'feedback';
+  chip.title = 'Feedback: tell the developer about a bug or an idea';
+  document.getElementById('soundBtn')!.before(chip);
+  chip.onclick = () => openFeedback(() => {
+    const me = world.myPlayer;
+    return { name: me?.name, context: {
+      build: __BUILD__, page: local ? 'local game' : demoParam ? `demo ${demoParam}` : cityParam ? `test city ${cityParam}` : world.universe ? 'shared world' : 'live world',
+      day: clock.day, view: `${Math.floor(rig.target.x)},${Math.floor(rig.target.z)}`,
+      ...(me?.rank !== undefined ? { rank: RANKS[me.rank]?.name ?? me.rank } : {}), ...(me?.progress.housed !== undefined ? { residents: me.progress.housed } : {}),
+    } };
+  }, showcase);
+}
+// the mayors of a shared world (mayors.ts): the chip and the roster, people and bots; a click visits a town
+const mayors = new MayorsPanel({ world, local: !!local, toast: (k, msg) => ui.toast(k, msg), visit: (x, y) => flyTo(x, y, mapMode.on ? rig.dist : TOWN_DIST) });
 // news helicopters (shared newsHelis.ts) and television (render/tv.ts, docs/media.md sections 6-8): the story log flies the
 // media centres' helicopters; the FPV's TV sets show the channels' programmes and, while one is over a story, its pictures
 helis.news = {
@@ -730,7 +773,7 @@ document.getElementById('mapBtn')?.addEventListener('click', () => mapMode.toggl
 // ---- input ------------------------------------------------------------------------------------
 const input = new Input(canvas, rig, {
   map: mapMode,
-  onToolChange: (t) => { applyToolCursor(canvas.classList, t); pickHint = false; ui.setTool(t); rectMesh.visible = false; updateStatus(); toolUnder(t); audio.ui('click'); },
+  onToolChange: (t) => { applyToolCursor(canvas.classList, t); pickHint = false; ui.setTool(t); rectMesh.visible = false; updateStatus(); toolUnder(t); parcelsView.setLandMode(t === 'buy'); audio.ui('click'); },
   ladderKey: (t) => ui.ladderKey(t), // 0, 8, 9, Y, P, G, V, B, L open their size picker on the size last used
   isWater: (x, y) => { const t = world.getTile(x, y); return t !== undefined && terrainOf(t) === Terrain.Water; }, // a road drag's end does not snap across water
   isRoad: (x, y) => { const t = world.getTile(x, y); return t !== undefined && isRoad(t); },
@@ -1476,6 +1519,7 @@ function frame(now: number) {
   if (airfield.update(world)) planes.setAirports(airfield.airports());
   if (eduDirty && eduHeat.on) { eduHeat.rebuild(world.parcels.values()); eduDirty = false; }
   if (world.parcelsDirty) { parcelsView.rebuild(world.parcels.values(), world.players, world.me, selectedParcel); world.parcelsDirty = false; }
+  parcelsView.update(dt); // the Buy land tool's fill over owned land, fading in and out
   applyTrafficUpdates();
   if (roadsOverlay && ++roadsOverlayFrames % 30 === 0) paintRoadClasses(); // new chunks and changed classes, twice a second
   overlayMap.update(world.overlayDirty, (k) => world.overlay.get(k));
@@ -1589,7 +1633,7 @@ ui.setConn(false);
 // a local game that just replaced itself (load, import, new game) reloads straight back in; otherwise ?name= or the join form
 const rejoin = local && (() => { try { const r = sessionStorage.getItem(AUTOJOIN); sessionStorage.removeItem(AUTOJOIN); return r ? localStorage.getItem('msimcity.name') : null; } catch { return null; } })();
 // a read-only showcase has nothing to own, so a visitor joins at once under a made-up name
-const autoName = params.get('name') || rejoin || (showcase.spectate ? `Visitor ${1000 + Math.floor(Math.random() * 9000)}` : null);
+const autoName = params.get('name') || rejoin || (readOnly ? `Visitor ${1000 + Math.floor(Math.random() * 9000)}` : null);
 // test cities (worlds.ts): `?ws=host:port&city=n` connects to one, `?city=n` alone starts it first; the perf readout (M, or the top-bar chip) is always on there
 const cityParam = testCityOf(params);
 const viaWs = !!params.get('ws');
@@ -1707,7 +1751,7 @@ function waitingCard() {
 }
 async function connect(name: string) {
   if (local) { net.connect(name); void local.pause(false); return; }
-  const progress = showcase.spectate ? waitingCard() : undefined;
+  const progress = readOnly ? waitingCard() : undefined;
   if (demoParam && !viaWs && !(await startDemo(demoParam, progress))) { ui.toast('error', 'The demo did not start'); return; }
   if (cityParam && !viaWs) { // ?city=n alone: bring the city up, then point the socket at it
     ui.toast('info', `Starting test city ${cityParam}×${cityParam}…`);
@@ -1748,7 +1792,7 @@ if (params.has('map')) mapMode.set(true); // ?map opens on the world map
 if (signIn) void signedJoin(signIn);
 else if (autoName) void connect(autoName);
 else {
-  const picker = viaWs || demoParam || local ? null : new WorldPicker(document.getElementById('worlds')!, cityParam || remembered());
+  const picker = viaWs || demoParam || local || worldPage ? null : new WorldPicker(document.getElementById('worlds')!, cityParam || remembered());
   const form = document.getElementById('loginForm')!;
   if (local && localUi) void localLogin(local, form, localUi.dialog, !__LOCAL_ONLY__);
   else if (!viaWs && !demoParam && !cityParam) addPlayOffline(form);

@@ -5,6 +5,9 @@
  *   /                           the home page (landing.ts)
  *   /?go                        the game as a bare page used to be: DEFAULT_DEMO on a showcase, else the join form for the live world
  *   /?go=<demo>                 the same as ?demo=<demo>
+ *   /?world                     this server's live world, whatever its DEFAULT_DEMO is: the join form or the sign-in, or a look round it
+ *                               where the live world is read-only too; ?name= and the camera's parameters work with it (main.ts, `worldPage`).
+ *                               With ?demo=, ?city=, ?ws= or ?local on the address as well, those win
  *   /?demo= ?city= ?ws= ?local ?at= ?name= ... any query at all: the game, as before
  *   the static offline build    always the game (`__LOCAL_ONLY__`); the home page is the online server's
  */

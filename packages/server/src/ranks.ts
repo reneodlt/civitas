@@ -1,5 +1,5 @@
 import {
-  RANKS, TOP_RANK, NEED_HOW, TICKS_PER_DAY, GOAL_BY_ID, TECH_BY_ID, Zone, CAMP_KIND, MAX_PARCEL_EDGE, DEFAULT_TAX, isLeisure, charterRing, rankNeeds, rankRewardText,
+  RANKS, TOP_RANK, NEED_HOW, TICKS_PER_DAY, GOAL_BY_ID, TECH_BY_ID, Zone, CAMP_KIND, MAX_PARCEL_EDGE, DEFAULT_TAX, isLeisure, charterRing, rankNeeds, rankRewardText, slotHit, STRIP_X0, STRIP_X1,
   type Milestone, type RankDTO, type RankNeedId, type RankUp, type ServerMsg,
 } from '@msimcity/shared';
 import { emptyStats, type World, type Player } from './world';
@@ -89,7 +89,7 @@ export class Ranks {
     // whatever is already true is history, not news
     for (const m of this.milestones(p, s, t)) s.seen.push(m.key);
     if (rank > 0) s.feed.unshift({ tick: this.w.tick, kind: 'rank', text: `${RANKS[rank].name}: the record begins` });
-    if (this.holder() === p.id) this.grantRing(p, s, rank);
+    if (this.charter(p)) this.grantRing(p, s, rank);
     return s;
   }
 
@@ -158,7 +158,7 @@ export class Ranks {
         s.rank = next; s.at[next] = w.tick;
         const def = RANKS[next];
         if (def.grant) w.credit(p.id, def.grant, 'grant');
-        const land = this.holder() === p.id ? this.grantRing(p, s, next) : undefined;
+        const land = this.charter(p) ? this.grantRing(p, s, next) : undefined;
         note(`rank:${next}`, 'rank', `${def.name}! ${rankRewardText(next, !!land)}`);
         up = { rank: next, grant: def.grant, ...(land ? { land } : {}), at: t.n ? [Math.round(t.cx / t.n), Math.round(t.cy / t.n)] : this.home(p) };
         w.playersDirty = true;
@@ -250,18 +250,15 @@ export class Ranks {
 
   // ---- a frontier's charter (docs/first-five.md section 0) -----------------------------------------------------------
 
-  /** The player holding a frontier's charter (the owner of its seeded corner), or null on the Commons or before anyone joined. */
-  private holder(): string | null {
-    const ch = this.w.charter;
-    return this.w.start === 'frontier' && ch ? this.w.parcelAt(ch.x, ch.y)?.owner ?? null : null;
-  }
+  /** The charter a player holds on a frontier (the seeded one, or theirs of a universe's), or undefined on the Commons or without one. */
+  private charter(p: Player) { return this.w.start === 'frontier' ? this.w.charterOf(p.id) : undefined; }
   private rings(p: Player, s: RankState): Pick<RankDTO, 'ring' | 'next'> {
-    const ch = this.w.charter;
-    if (!ch || this.holder() !== p.id) return {};
+    const ch = this.charter(p);
+    if (!ch) return {};
     return { ring: charterRing(ch, s.rank), ...(s.rank < TOP_RANK ? { next: charterRing(ch, s.rank + 1) } : {}) };
   }
   private home(p: Player): [number, number] {
-    let best: [number, number] = this.w.home ?? [0, 0], area = 0;
+    let best: [number, number] = this.charter(p)?.home ?? this.w.home ?? [0, 0], area = 0;
     for (const q of this.w.parcels.values()) if (q.owner === p.id && q.w * q.h > area) { area = q.w * q.h; best = [q.x + (q.w >> 1), q.y + (q.h >> 1)]; }
     return best;
   }
@@ -273,7 +270,7 @@ export class Ranks {
    * was nothing to give.
    */
   private grantRing(p: Player, s: RankState, rank: number): { x: number; y: number; w: number; h: number } | undefined {
-    const w = this.w, ch = w.charter!;
+    const w = this.w, ch = this.charter(p)!;
     if ((s.ring ?? 0) >= rank) return undefined;
     const B = charterRing(ch, rank);
     const lead = w.parcelAt(ch.x, ch.y);
@@ -317,21 +314,35 @@ export class Ranks {
   }
 
   /**
-   * A frontier's land rule (net.ts buy): the charter holder buys beyond the charter only from the rank that opens the
-   * land (City); anyone else may not buy inside the ring the charter will reach at City. Null when the purchase may go
-   * on to the ordinary rules (landrules.ts).
+   * A frontier's land rule (net.ts buy): a charter holder buys beyond their charter only from the rank that opens the
+   * land (City); nobody may buy inside the ring another charter will reach at City. In a universe (docs/multiplayer.md)
+   * that holds for every slot, granted or not, and the strip the regional road and the gates stand on is nobody's.
+   * Null when the purchase may go on to the ordinary rules (landrules.ts).
    */
   landRefusal(p: Player, r: { x: number; y: number; w: number; h: number }): string | null {
-    const ch = this.w.charter, holder = this.holder();
-    if (!ch || !holder) return null;
-    if (holder === p.id) {
-      const s = this.state(p);
-      if (RANKS[s.rank].open) return null;
-      const now = charterRing(ch, s.rank), nx = RANKS[s.rank + 1];
-      return `Your charter is ${now.w}×${now.h} for a ${RANKS[s.rank].name}; more land comes with rank: as a ${nx.name} it reaches ${nx.side}×${nx.side}${nx.open ? ', and land beyond it may be bought' : ''} (the rank chip at the top shows what that needs)`;
+    if (this.w.start !== 'frontier') return null;
+    const mine = this.charter(p), u = this.w.universe;
+    const side = RANKS[TOP_RANK].side;
+    if (u) {
+      if (r.x <= STRIP_X1 && r.x + r.w > STRIP_X0) return 'That land is kept for the regional road and the gates: nobody can buy it';
+      const k = slotHit(r, u, mine?.k ?? -1);
+      if (k >= 0) {
+        const holder = this.w.charters.find((c) => c.k === k), owner = holder && this.w.charterOf(holder.owner ?? '') === holder ? this.w.players.get(holder.owner!) : undefined;
+        return owner ? `That land is held for ${owner.name}'s charter, which grows to ${side}×${side} as their town does` : `That land is held for a charter nobody has taken yet: another mayor will found a town there`;
+      }
+    } else {
+      for (const ch of this.w.charters) {
+        const holder = ch.owner ?? this.w.parcelAt(ch.x, ch.y)?.owner;
+        if (!holder || holder === p.id) continue;
+        const all = charterRing(ch, TOP_RANK);
+        if (r.x < all.x + all.w && r.x + r.w > all.x && r.y < all.y + all.h && r.y + r.h > all.y) return `That land is held for ${this.w.players.get(holder)?.name ?? holder}'s charter, which grows to ${all.w}×${all.h} as their town does`;
+      }
     }
-    const all = charterRing(ch, TOP_RANK);
-    const hits = r.x < all.x + all.w && r.x + r.w > all.x && r.y < all.y + all.h && r.y + r.h > all.y;
-    return hits ? `That land is held for ${this.w.players.get(holder)?.name ?? holder}'s charter, which grows to ${all.w}×${all.h} as their town does` : null;
+    if (!mine) return null;
+    const s = this.state(p);
+    if (RANKS[s.rank].open) return null;
+    const now = charterRing(mine, s.rank), nx = RANKS[s.rank + 1];
+    if (r.x >= now.x && r.y >= now.y && r.x + r.w <= now.x + now.w && r.y + r.h <= now.y + now.h) return null; // land inside the ring they have reached, sold and wanted back
+    return `Your charter is ${now.w}×${now.h} for a ${RANKS[s.rank].name}; more land comes with rank: as a ${nx.name} it reaches ${nx.side}×${nx.side}${nx.open ? ', and land beyond it may be bought' : ''} (the rank chip at the top shows what that needs)`;
   }
 }

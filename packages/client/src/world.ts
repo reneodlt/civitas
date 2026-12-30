@@ -1,4 +1,4 @@
-import { CHUNK_SIZE, b64ToU16, b64ToI32, b64ToU8, chunkKey, chunkOf, localIndex, structureAt, kindIdOf, zoneOf, isRoad, type Placed, type ChunkDTO, type ParcelDTO, type PlayerDTO, type RoadRule, type RoadRuleDTO } from '@msimcity/shared';
+import { CHUNK_SIZE, b64ToU16, b64ToI32, b64ToU8, chunkKey, chunkOf, localIndex, structureAt, kindIdOf, zoneOf, isRoad, type Placed, type ChunkDTO, type ParcelDTO, type PlayerDTO, type RoadRule, type RoadRuleDTO, type UniverseDef } from '@msimcity/shared';
 
 export interface ClientChunk { cx: number; cy: number; tiles: Uint16Array; parcel: Int32Array; aux: Uint8Array; /** kind ids of sub-kinds (docs/sub-kinds.md) */ sub: Uint8Array; /** tunnels and platforms (docs/underground.md) */ under: Uint8Array; dirty: boolean;
   /** what changed since the chunk was last rebuilt (DIRTY_* bits): render/chunkWork.ts runs only the passes that read it */
@@ -52,6 +52,8 @@ export class ClientWorld {
   /** a frontier start and its road end (welcome.start, welcome.home; docs/first-five.md section 0) */
   start: 'commons' | 'frontier' = 'commons';
   home: [number, number] | null = null;
+  /** a universe's layout (welcome.universe, shared/src/universe.ts): a charter for every mayor; null anywhere else */
+  universe: UniverseDef | null = null;
   /** a sandbox (test city or demo, from the welcome): anyone may edit any parcel and buy land anywhere */
   sandbox = false;
   parcelsDirty = false;

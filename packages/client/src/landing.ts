@@ -1,7 +1,10 @@
 import './landing.css';
 import { apiBase, serverConfig } from './serverApi';
+import { openFeedback } from './feedback';
+import { displayCss } from './ownerColour'; // arithmetic only: nothing of the game comes with it
 import type { DemoInfo } from './tour'; // a type: nothing of the game is loaded for it
-import type { ServerConfig } from '@msimcity/shared';
+import type { MayorInfo, ServerConfig, UniverseInfo } from '@msimcity/shared';
+import { RANKS } from '@msimcity/shared/src/ranks'; // the one module, not the package: the home page loads nothing of the game
 import reelManifest from './showreel/manifest.json'; // names and captions, written by scripts/showreel.mjs beside the files
 
 /**
@@ -10,7 +13,9 @@ import reelManifest from './showreel/manifest.json'; // names and captions, writ
  *   Explore  one card per demo city in GET /api/demos (so a city added to DEMOS appears with no change here), live status and fill
  *   Play     the offline build at /play/ (cfg.play), or ?local on a build that has none; "Continue" when this browser holds a save
  *   Showreel  a strip of pre-rendered building thumbnails, three short clips of the Showcase and three lines on how it plays (below, "Showreel")
- *   Multiplayer  GET /api/servers (packages/server/servers.json), and on a server that is not a read-only showcase its own live world
+ *   Multiplayer  GET /api/servers (packages/server/servers.json), and where this server's own live world can be played (cfg.live) that world:
+ *            its mayors, bots and free charters from GET /api/universe, and the way in at ?world
+ *            Below them, when the operator names the image this server runs (cfg.image), how to run your own from it
  * Server-supplied text is only ever set as text, never as markup.
  */
 
@@ -274,7 +279,90 @@ async function play(root: HTMLElement, cfg: ServerConfig) {
 interface Listed { name?: string; url?: string; region?: string; status?: string; note?: string }
 const PILL: Record<string, string> = { open: 'open', closed: 'closed', coming: 'coming soon' };
 
+type LiveInfo = UniverseInfo & { universe: boolean; online: number };
+/** this server's own shared world (GET /api/universe); null when it does not say */
+async function universeInfo(): Promise<LiveInfo | null> {
+  try {
+    const r = await fetch(`${API}/api/universe`, { cache: 'no-store' });
+    const j = r.ok ? await r.json() as Partial<LiveInfo> & { available?: boolean } : null;
+    return j?.available && Array.isArray(j.mayors) ? { mayors: j.mayors, universe: !!j.universe, online: j.online ?? 0, free: j.free ?? -1, max: j.max ?? -1, day: j.day ?? 0 } : null;
+  } catch { return null; }
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+/** "3 mayors, 2 of them played by the server · 1 person online · 5 charters free of 8" */
+function worldLine(u: LiveInfo): string {
+  const n = u.mayors.length, bots = u.mayors.filter((m) => m.bot).length;
+  const who = !n ? 'No mayors yet' : count(n, 'mayor') + (!bots ? '' : bots < n ? `, ${bots} of them played by the server` : n === 1 ? ', played by the server' : ', all of them played by the server');
+  return [who, u.online ? `${count(u.online, 'person', 'people')} online` : 'nobody online just now', ...(u.max >= 0 && u.free >= 0 ? [`${count(u.free, 'charter')} free of ${u.max}`] : [])].join(' · ');
+}
+/** the biggest towns: the mayor, a tag on one the server plays, their rank and residents */
+const TOP_MAYORS = 5;
+function topMayors(mayors: MayorInfo[]): HTMLElement | null {
+  if (!mayors.length) return null;
+  return h('ol', { class: 'mayors', 'aria-label': 'The biggest towns' }, ...[...mayors].sort((a, b) => b.residents - a.residents).slice(0, TOP_MAYORS).map((m) => h('li', {},
+    h('i', { style: `background:${displayCss(Number(m.color) || 0)}` }), // as the game shows this mayor (ownerColour.ts)
+    h('span', { class: 'who' }, h('b', {}, m.name), m.bot ? h('span', { class: 'pill', title: 'A mayor played by the server, not a person' }, 'bot') : null),
+    h('span', { class: 'dim' }, RANKS[m.rank]?.name ?? ''), h('span', { class: 'dim num' }, count(m.residents, 'resident')))));
+}
+
+/**
+ * This server's own live world: what it is, who is in it, and the way in. With sign-in one button goes to ?world, whose card signs in and asks
+ * for the name; without (a dev server) the name is typed here. A full universe takes no newcomer, but its own mayors can still come back.
+ */
+function liveWorld(cfg: ServerConfig, u: LiveInfo | null): HTMLElement {
+  const full = !!u && u.universe && u.free === 0;
+  const pill = full ? 'full' : !cfg.auth || cfg.auth.provider === 'dev' ? 'dev' : 'open';
+  const about = h('div', {}, h('b', {}, 'This server\'s live world'), h('span', { class: `pill ${full ? 'full' : 'open'}` }, pill),
+    h('p', { class: 'dim' }, u?.universe ?? cfg.universe ? 'A frontier shared by every mayor in it: each has a charter of their own, with a road in and a gate, and a regional road joins the towns.' : 'One shared, unbounded world on the server serving this page.'),
+    u ? h('p', { class: 'facts' }, worldLine(u)) : null, u ? topMayors(u.mayors) : null,
+    full ? h('p', { class: 'facts' }, 'This world is full: every charter is taken, so no new mayor can join for now. A mayor who already has a town here can still come back to it.') : null);
+  const btn = `btn${full ? '' : ' pri'}`;
+  if (cfg.auth) return h('li', {}, about, h('a', { class: btn, href: '?world' }, full ? 'Sign in to your town' : 'Sign in to play'));
+  let remembered = '';
+  try { remembered = localStorage.getItem('msimcity.name') ?? ''; } catch { /* private mode */ }
+  const name = h('input', { maxlength: '20', placeholder: 'Mayor name', autocomplete: 'off', value: remembered, 'aria-label': 'Mayor name' });
+  const join = h('form', { class: 'join' }, name, h('button', { class: btn, type: 'submit' }, full ? 'Back to your town' : 'Join the live world'),
+    h('a', { href: '?go' }, 'World picker and test cities'));
+  join.addEventListener('submit', (e) => { e.preventDefault(); const n = name.value.trim(); location.search = n ? `?world&name=${encodeURIComponent(n)}` : '?world'; });
+  about.append(h('details', { class: 'fold' }, h('summary', {}, 'Join'), join));
+  return h('li', {}, about);
+}
+
+/**
+ * "Run your own server" (docs/multiplayer.md, "Your own server"): the `docker run` line for the image this server says it runs. The image
+ * is the operator's setting, so like every string from the server it only ever becomes text. Copy uses the clipboard where the browser
+ * gives one (https and localhost) and otherwise the old way; when both are refused it leaves the command selected, ready for the keyboard.
+ */
+function ownServer(image: string): HTMLElement {
+  const command = `docker run -d --name civitas -p 127.0.0.1:8080:8080 -v civitas-data:/data -e START=universe -e BOTS=3 ${image}`;
+  const code = h('code', {}, command);
+  const box = h('pre', {}, code);
+  const copy = h('button', { type: 'button', class: 'btn' }, 'Copy');
+  const said = h('span', { class: 'dim', role: 'status' });
+  let timer = 0;
+  copy.onclick = async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(command); ok = true; }
+    catch { // no clipboard on a plain http address, or permission refused
+      getSelection()?.selectAllChildren(code);
+      try { ok = document.execCommand('copy'); } catch { /* it stays selected */ }
+    }
+    said.textContent = ok ? 'Copied' : 'Selected: press Ctrl+C or Cmd+C to copy';
+    clearTimeout(timer);
+    timer = window.setTimeout(() => { said.textContent = ''; }, ok ? 2000 : 8000);
+  };
+  return h('div', { class: 'own' },
+    h('h3', {}, 'Run your own server'),
+    h('p', {}, 'Run this same server on your own machine: a new world of your own, not a copy of this one.'),
+    box,
+    h('div', { class: 'copy' }, copy, said),
+    h('p', {}, 'Then open http://localhost:8080 and choose Multiplayer.'),
+    h('p', { class: 'dim' }, 'For friends on your network, publish the port with -p 8080:8080 and give them http://<your-ip>:8080.'));
+}
+
 async function multiplayer(root: HTMLElement, cfg: ServerConfig) {
+  const live = cfg.live ? universeInfo() : null; // asked beside the list, not after it
   let servers: Listed[] = [];
   try {
     const r = await fetch(`${API}/api/servers`, { cache: 'no-store' });
@@ -282,7 +370,10 @@ async function multiplayer(root: HTMLElement, cfg: ServerConfig) {
     if (Array.isArray(j?.servers)) servers = j.servers.filter((s) => s && typeof s.name === 'string');
   } catch { /* listed below as empty */ }
   const anyOpen = servers.some((s) => s.status === 'open');
-  root.append(h('p', {}, anyOpen ? 'Shared worlds, with other mayors in them.' : 'Shared worlds with other mayors are not open to the public yet: there is no sign-in, so the internet cannot play on ours until there is. The cities above and your own game are open to everyone.'));
+  root.append(h('p', {}, cfg.live && cfg.auth ? 'This server\'s world is open to anyone who signs in: found a town and grow it beside the other mayors\'.'
+    : cfg.live ? 'This server\'s own world is open to whoever can reach it: there is no sign-in, and a mayor\'s name is all it takes.'
+    : anyOpen ? 'Shared worlds, with other mayors in them.'
+    : 'Shared worlds with other mayors are not open to the public yet: there is no sign-in, so the internet cannot play on ours until there is. The cities above and your own game are open to everyone.'));
   const list = h('ul', { class: 'servers' });
   for (const s of servers) {
     const st = s.status && PILL[s.status] ? s.status : 'closed';
@@ -291,18 +382,9 @@ async function multiplayer(root: HTMLElement, cfg: ServerConfig) {
       h('div', {}, h('b', {}, s.name!), s.region ? h('span', { class: 'dim' }, ` · ${s.region}`) : null, h('span', { class: `pill ${st}` }, PILL[st]), s.note ? h('p', { class: 'dim' }, s.note) : null),
       st === 'open' && href ? h('a', { class: 'btn pri', href }, 'Join') : null));
   }
-  // a server that is not a read-only showcase (a dev or UAT server) has a live world of its own: the join form, folded
-  if (!cfg.spectate) {
-    let remembered = '';
-    try { remembered = localStorage.getItem('msimcity.name') ?? ''; } catch { /* private mode */ }
-    const name = h('input', { maxlength: '20', placeholder: 'Mayor name', autocomplete: 'off', value: remembered, 'aria-label': 'Mayor name' });
-    const join = h('form', { class: 'join' }, name, h('button', { class: 'btn pri', type: 'submit' }, 'Join the live world'),
-      h('a', { href: '?go' }, 'World picker and test cities'));
-    join.addEventListener('submit', (e) => { e.preventDefault(); const n = name.value.trim(); location.search = n ? `?name=${encodeURIComponent(n)}` : '?go'; });
-    list.append(h('li', {}, h('div', {}, h('b', {}, 'This server\'s live world'), h('span', { class: 'pill open' }, 'dev'), h('p', { class: 'dim' }, 'One shared, unbounded world on the server serving this page.'),
-      h('details', { class: 'fold' }, h('summary', {}, 'Join'), join))));
-  }
+  if (live) list.append(liveWorld(cfg, await live));
   root.append(list.childElementCount ? list : h('p', { class: 'dim' }, 'No public servers are listed yet.'));
+  if (cfg.image) root.append(ownServer(cfg.image));
 }
 
 // ---- the page -------------------------------------------------------------------------------------------------------------
@@ -324,6 +406,10 @@ async function main() {
     h('span', { class: 'dim' }, 'Recordings from Freesound, all CC0: '), h('a', { href: 'https://github.com/reneodlt/civitas/blob/main/packages/client/src/audio/CREDITS.md' }, 'credits'),
     h('a', { href: 'https://github.com/reneodlt/civitas/blob/main/CONTRIBUTING.md' }, 'Contributing'),
     h('a', { href: 'https://www.reddit.com/r/civitas_game/', rel: 'noopener' }, 'Reddit r/civitas_game'));
+  // the Feedback box (feedback.ts): a button that reads as one of the footer's links
+  const fb = h('button', { type: 'button', class: 'linkish' }, 'Feedback');
+  fb.onclick = () => openFeedback(() => ({ name: (() => { try { return localStorage.getItem('msimcity.name') ?? undefined; } catch { return undefined; } })(), context: { build: __BUILD__, page: 'home' } }));
+  foot.insertBefore(fb, foot.children[1]);
   root.replaceChildren(
     h('header', {}, h('a', { class: 'brand', href: '/' }, 'civitas')),
     h('div', { class: 'intro' }, h('h1', {}, 'Build a city. Watch it live.'),

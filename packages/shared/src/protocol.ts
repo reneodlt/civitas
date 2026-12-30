@@ -14,6 +14,7 @@ import type { AdTarget, AdsDTO } from './adverts';
 import type { StoryDTO } from './news';
 import type { GraveSiteDTO, DeceasedInfo, RemembranceInfo, FamilyRef } from './remembrance';
 import type { UtilityInfo, UtilLinkDTO } from './utilities';
+import type { UniverseDef } from './universe';
 /** Build tools: roads, bulldozing, runways (shared/src/airport.ts), railway track (shared/src/rail.ts), roundabouts and flyovers (shared/src/junctions.ts) and one per catalogue kind that has a tool (buildings/*.ts). */
 export type Tool = 'road' | 'bulldoze' | 'runway' | 'rail' | 'roundabout' | 'flyover' | 'miniroundabout' | 'interchange' | 'turnrule' | 'pelican' | 'streetrule' | 'pylons' | 'cable' | KindToolId;
 
@@ -56,6 +57,12 @@ export interface PlayerDTO {
   color: number;
   money: number;
   online: boolean;
+  /** a mayor the server plays (docs/multiplayer.md): shown as a bot wherever players are listed */
+  bot?: boolean;
+  /** in a universe: the road end of this mayor's charter, where their town began (the roster flies there) */
+  home?: [number, number];
+  /** settlement rank, an index into RANKS (ranks.ts); absent until the server has measured it */
+  rank?: number;
   /** unlocked technology ids and the counters the tree's conditions read */
   tech: string[];
   progress: Record<string, number>;
@@ -581,7 +588,7 @@ export interface SiteDTO { x: number; y: number; kind: number; level: number; ta
  * welcome, and refuses every intent that changes it). `defaultDemo`: DEFAULT_DEMO=<id>, a page opened without
  * `?demo=`, `?ws=` or `?city=` goes to that demo instead of the live world. `defaultView`: DEFAULT_VIEW, the camera's opening shot.
  */
-export interface ServerConfig { /** this server also serves the offline build at /play/ (the home page's Play section links there) */ play?: boolean; spectate?: boolean; defaultDemo?: string; /** the demos a showcase with a `defaultDemo` allows (the default, WARM_DEMOS and KEEP_DEMOS); any other `?demo=` opens the default */ demos?: string[]; /** DEFAULT_VIEW: the opening camera shot for a page with no camera parameters, "x,y,dist,yaw,pitch[,hour]" (yaw and pitch in degrees; client camera.ts) */ defaultView?: string; /** sign-in is required to join this server's live world (docs/accounts.md): the provider and its API URL, for the page's sign-in element */ auth?: AuthConfig }
+export interface ServerConfig { /** this server takes feedback (POST /api/feedback, docs/feedback.md); `issues`: each message is also opened as a public issue there */ feedback?: { issues?: string }; /** the container image this server runs, when its operator says (DOCKER_IMAGE): the home page shows how to run your own from it (docs/multiplayer.md) */ image?: string; /** this server also serves the offline build at /play/ (the home page's Play section links there) */ play?: boolean; spectate?: boolean; defaultDemo?: string; /** the demos a showcase with a `defaultDemo` allows (the default, WARM_DEMOS and KEEP_DEMOS); any other `?demo=` opens the default */ demos?: string[]; /** DEFAULT_VIEW: the opening camera shot for a page with no camera parameters, "x,y,dist,yaw,pitch[,hour]" (yaw and pitch in degrees; client camera.ts) */ defaultView?: string; /** sign-in is required to join this server's live world (docs/accounts.md): the provider and its API URL, for the page's sign-in element */ auth?: AuthConfig; /** this server's live world can be joined and played (it is not, or not only, a read-only showcase): the home page offers it, `?world` opens it whatever the default demo is, and `GET /api/universe` lists its mayors (docs/multiplayer.md) */ live?: boolean; /** the live world is a universe: a charter for every mayor (universe.ts) */ universe?: boolean }
 /** How the page signs in (`ServerConfig.auth`): Hanko, or the built-in test sign-in for dev and UAT (DEV_AUTH_USERS; POST /api/auth/dev). */
 export type AuthConfig = { provider: 'hanko'; apiUrl: string } | { provider: 'dev' };
 
@@ -675,7 +682,7 @@ export type ServerMsg =
   /** a server with sign-in did not let this hello in (docs/accounts.md): `signIn` = no token, or one that expired or did not check
    *  out; `name` = a new account, which needs a mayor name (again, with `msg` saying why, when the one given cannot be had) */
   | { t: 'auth'; need: 'signIn' | 'name'; msg?: string }
-  | { t: 'welcome'; you: string; seed: number; day: number; /** a frontier start (docs/first-five.md section 0) and its road end, where the goals' "show me" looks */ start?: 'frontier'; home?: [number, number]; /** a sandbox (test city or demo): anyone may edit any parcel and buy land anywhere */ sandbox?: boolean; /** a read-only showcase (SPECTATE=1 on the server): only looking; every intent that changes the world is refused */ spectate?: boolean; players: PlayerDTO[]; parcels: ParcelDTO[] }
+  | { t: 'welcome'; you: string; seed: number; day: number; /** a universe's layout (universe.ts): the world map's terrain needs it, as the seed */ universe?: UniverseDef; /** a frontier start (docs/first-five.md section 0) and its road end, where the goals' "show me" looks */ start?: 'frontier'; home?: [number, number]; /** a sandbox (test city or demo): anyone may edit any parcel and buy land anywhere */ sandbox?: boolean; /** a read-only showcase (SPECTATE=1 on the server): only looking; every intent that changes the world is refused */ spectate?: boolean; players: PlayerDTO[]; parcels: ParcelDTO[] }
   | { t: 'chunk'; chunk: ChunkDTO }
   /** flat quads: x, y, packedTile, parcelId */
   | { t: 'tiles'; u: number[] }

@@ -5,7 +5,7 @@ import { existsSync, renameSync, unlinkSync, readFileSync, copyFileSync } from '
 import { networkInterfaces } from 'node:os';
 import { join, extname, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TICK_MS, DEMO_TOWN, DEMOS, isDemoId, type DemoId, type ServerConfig } from '@msimcity/shared';
+import { TICK_MS, TICKS_PER_DAY, DEMO_TOWN, DEMOS, isDemoId, UNIVERSE_DEFAULT, UNIVERSE_MAX_MAYORS, type DemoId, type ServerConfig, type UniverseDef } from '@msimcity/shared';
 import { World } from './world';
 import { createGame, tuneEconomy } from './game';
 import { WsSource } from './transport-ws';
@@ -18,6 +18,9 @@ import { seedDemoTown, seedDemoNetwork, seedDemoStudents, seedDemoGraves, fillDe
 import { seedDemoAdverts } from './demo/adverts';
 import { PerfMonitor } from './perf/monitor';
 import { hankoAuth, devAuth } from './auth';
+import { Bots } from './bots';
+import { Feedback, isRepo } from './feedback';
+import { RATE_DEFAULT } from './net';
 import { demoFireDrills, demoFireRows, demoFireBlasts, demoBlackouts, demoFunerals } from '@msimcity/shared';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -51,8 +54,17 @@ const CHILD = CITY > 0 || DEMO !== null;
  *  intent that changes the world (net.ts READ_ONLY), and the world launcher every demo stop, reset and test-city start or stop. The
  *  children inherit it with the rest of the environment (testcities.ts), so every demo is read-only too. DEFAULT_DEMO=<id> sends a page
  *  opened without ?demo=, ?ws= or ?city= to that demo instead of the live world (the client reads both from /api/config), and starts it
- *  with this server so the first visitor does not wait for its fill. */
-const SPECTATE = ['1', 'true', 'yes'].includes((process.env.SPECTATE ?? '').toLowerCase());
+ *  with this server so the first visitor does not wait for its fill.
+ *  SPECTATE=demos is a showcase with a world to play beside it (docs/multiplayer.md): every demo is read-only as above, and the
+ *  live world is open to mayors who sign in. It needs sign-in (HANKO_API_URL or DEV_AUTH_USERS): without one it stays read-only. */
+const SPECTATE_ENV = (process.env.SPECTATE ?? '').trim().toLowerCase();
+const SIGN_IN_SET = !!(process.env.HANKO_API_URL?.trim() || process.env.DEV_AUTH_USERS?.trim());
+const SPECTATE_DEMOS = SPECTATE_ENV === 'demos' && SIGN_IN_SET;
+if (SPECTATE_ENV === 'demos' && !SIGN_IN_SET) console.error('SPECTATE=demos needs sign-in (HANKO_API_URL or DEV_AUTH_USERS) before the live world can be opened: staying read-only');
+/** the demos (and the world launcher) are read-only */
+const SPECTATE = ['1', 'true', 'yes', 'demos'].includes(SPECTATE_ENV);
+/** the live world is read-only too */
+const SPECTATE_LIVE = SPECTATE && !SPECTATE_DEMOS;
 const DEFAULT_DEMO = isDemoId(process.env.DEFAULT_DEMO) ? process.env.DEFAULT_DEMO : null;
 /** DEFAULT_VIEW="x,y,dist,yaw,pitch[,hour]": the camera's opening shot for a page with no camera parameters (yaw and pitch in degrees,
  *  the hour freezes the lighting; client camera.ts CameraShot), through /api/config, so a deployment can retune it without a rebuild */
@@ -74,6 +86,24 @@ const demoIds = (name: string, v: string): DemoId[] => {
 const KEEP_DEMOS = new Set<DemoId>([...(DEFAULT_DEMO ? [DEFAULT_DEMO] : []), ...demoIds('KEEP_DEMOS', process.env.KEEP_DEMOS ?? '')]);
 const WARM_DEMOS = [...new Set<DemoId>([...(DEFAULT_DEMO ? [DEFAULT_DEMO] : []), ...demoIds('WARM_DEMOS', process.env.WARM_DEMOS ?? (SPECTATE ? 'all' : '')), ...KEEP_DEMOS])];
 if (process.env.DEFAULT_DEMO && !DEFAULT_DEMO) console.error(`DEFAULT_DEMO=${process.env.DEFAULT_DEMO} is not a demo; the page opens the live world`);
+
+/**
+ * START=universe makes a new live world a universe (docs/multiplayer.md): a frontier with a charter, a road in and a gate for
+ * every mayor, joined by a regional road. MAYORS is the most it takes (people and bots, default 16). The layout is saved with
+ * the world, so these only matter when one is made. START=frontier is the single-charter frontier; neither: the Commons.
+ * BOTS=n seats n mayors played by the server (bots.ts) in a universe, on slots kept for them among the people's;
+ * BOT_HEADSTART=d plays a new universe d game days before the first person is let in, so its towns are already standing.
+ */
+/** DOCKER_IMAGE=ghcr.io/owner/civitas: the image this server runs, for the home page's "Run your own server" (docs/multiplayer.md). Only a plain image reference is passed on. */
+const DOCKER_IMAGE = /^[a-z0-9][a-z0-9._\/:@-]{2,199}$/.test((process.env.DOCKER_IMAGE ?? '').trim()) ? process.env.DOCKER_IMAGE!.trim() : '';
+/** the Feedback box (feedback.ts, docs/feedback.md): on unless FEEDBACK=0; kept in FEEDBACK_FILE, and opened as issues on FEEDBACK_GITHUB_REPO when a token is given */
+const FEEDBACK_REPO = (process.env.FEEDBACK_GITHUB_REPO ?? '').trim(), FEEDBACK_TOKEN = (process.env.FEEDBACK_GITHUB_TOKEN ?? '').trim();
+if (FEEDBACK_REPO && !isRepo(FEEDBACK_REPO)) console.error(`FEEDBACK_GITHUB_REPO=${FEEDBACK_REPO} is not owner/name; feedback is kept in the file only`);
+if (FEEDBACK_REPO && !FEEDBACK_TOKEN) console.error('FEEDBACK_GITHUB_REPO is set without FEEDBACK_GITHUB_TOKEN; feedback is kept in the file only');
+const START = (process.env.START ?? '').trim().toLowerCase();
+const MAYORS = Math.max(1, Math.min(UNIVERSE_MAX_MAYORS, Number(process.env.MAYORS ?? UNIVERSE_DEFAULT.max) | 0 || UNIVERSE_DEFAULT.max));
+const UNIVERSE: UniverseDef = { pitch: UNIVERSE_DEFAULT.pitch, max: MAYORS };
+let newUniverse = false;
 
 // ---- world ---------------------------------------------------------------------
 let seedBuilt = Number(process.env.SEED_BUILT ?? 0) | 0;
@@ -102,9 +132,10 @@ if (world) {
   const seed = Number(process.env.SEED ?? (CITY ? 1 : Math.floor(Math.random() * 2 ** 31)));
   world = new World(seed);
   if (CITY) { seedCity(world, { districts: CITY, built: 3 }); needsFill = true; }
-  else if (process.env.START === 'frontier') seedFrontier(world); // from zero (docs/first-five.md section 0): one road in, a gate, a charter
+  else if (START === 'universe') { world = new World(seed, UNIVERSE); seedFrontier(world); newUniverse = true; } // a charter for every mayor (docs/multiplayer.md)
+  else if (START === 'frontier') seedFrontier(world); // from zero (docs/first-five.md section 0): one road in, a gate, a charter
   else seedCommons(world, seedBuilt);
-  console.log(`created new world with seed ${seed}`);
+  console.log(`created new world with seed ${seed}${START === 'universe' ? `: a universe for ${UNIVERSE.max} mayors` : ''}`);
 }
 /** Sign-in (docs/accounts.md), for the live world only: demos and test cities are sandboxes and a SPECTATE showcase only looks.
  *  HANKO_API_URL: Hanko (HANKO_AUDIENCE checks the token's `aud`). DEV_AUTH_USERS="user:pass,...": the built-in test sign-in for dev
@@ -113,7 +144,7 @@ if (world) {
 const HANKO_API_URL = process.env.HANKO_API_URL?.trim() || undefined;
 const DEV_AUTH_USERS = process.env.DEV_AUTH_USERS?.trim() || undefined;
 if (HANKO_API_URL && DEV_AUTH_USERS) { console.error('HANKO_API_URL and DEV_AUTH_USERS are both set: choose one sign-in'); process.exit(1); }
-const authOn = !CHILD && !SPECTATE;
+const authOn = !CHILD && !SPECTATE_LIVE;
 const accountsFile = resolve(process.env.ACCOUNTS_FILE ?? join(dirname(DATA), 'accounts.json'));
 const claimExisting = ['1', 'true', 'yes'].includes((process.env.AUTH_CLAIM_EXISTING ?? '').toLowerCase());
 const DEV_AUTH = DEV_AUTH_USERS && authOn ? devAuth({ users: DEV_AUTH_USERS, secret: process.env.DEV_AUTH_SECRET || undefined, file: accountsFile, claimExisting }) : undefined;
@@ -122,12 +153,20 @@ const AUTH = HANKO_API_URL && authOn ? hankoAuth({ apiUrl: HANKO_API_URL, audien
 const AUTH_CONFIG: ServerConfig['auth'] = !AUTH ? undefined : HANKO_API_URL ? { provider: 'hanko', apiUrl: HANKO_API_URL } : { provider: 'dev' };
 if (HANKO_API_URL && AUTH) console.log(`sign-in required: Hanko at ${HANKO_API_URL}`);
 if (DEV_AUTH) console.warn('sign-in required: DEV sign-in (DEV_AUTH_USERS), for testing only; never on a public server');
+/** the server's own mayors (bots.ts): only in a universe, never in a child world or a read-only one */
+const BOTS = CHILD || SPECTATE_LIVE || !world.universe ? 0 : Math.max(0, Math.min(world.universe.max - 1, Number(process.env.BOTS ?? 0) | 0));
+const BOT_HEADSTART = Math.max(0, Math.min(60, Number(process.env.BOT_HEADSTART ?? 0) || 0));
 // ---- http (serves the built client when present; the game's WebSockets share its port) -----------
+const feedback = CHILD || process.env.FEEDBACK === '0' ? null : new Feedback({
+  file: resolve(process.env.FEEDBACK_FILE ?? join(dirname(DATA), 'feedback.jsonl')), trustProxy: ['1', 'true', 'yes'].includes((process.env.TRUST_PROXY ?? '').toLowerCase()),
+  ...(isRepo(FEEDBACK_REPO) && FEEDBACK_TOKEN ? { github: { repo: FEEDBACK_REPO, token: FEEDBACK_TOKEN } } : {}),
+});
 const http = createServer((req, res) => void serve(req, res));
 /** the game (game.ts): simulation, airports, rail and the protocol, here over WebSockets on the http port. Draft kinds and
  *  dev actions on a non-production server; a test city or demo is a sandbox (all tech, endless funds, no onboarding). */
-const game = createGame(world, new WsSource(http), { devTools: process.env.NODE_ENV !== 'production', sandbox: CHILD, spectate: SPECTATE, ...(AUTH ? { auth: AUTH } : {}) }, SIM_STEPS);
+const game = createGame(world, new WsSource(http), { devTools: process.env.NODE_ENV !== 'production', sandbox: CHILD, spectate: CHILD ? SPECTATE : SPECTATE_LIVE, rate: RATE_DEFAULT, ...(BOTS ? { bots: BOTS } : {}), ...(AUTH ? { auth: AUTH } : {}) }, SIM_STEPS);
 const { sim, airports, rail, net, tickWin } = game;
+const bots = new Bots(game, BOTS);
 game.fires.enabled = process.env.FIRES !== '0'; // FIRES=0: nothing catches light (sim/fires.ts; an A/B control)
 if (DEMO) {
   // the scenario's fire drills (docs/incidents.md): a house on a loop, a row the fire runs along, a works that blows up
@@ -177,9 +216,13 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
     }));
   }
   if (req.url?.split('?')[0] === '/api/config') {
-    const cfg: ServerConfig = { ...(playAvailable() ? { play: true } : {}), ...(SPECTATE ? { spectate: true } : {}), ...(DEFAULT_DEMO && !CHILD ? { defaultDemo: DEFAULT_DEMO, ...(SPECTATE ? { demos: WARM_DEMOS } : {}) } : {}), ...(DEFAULT_VIEW && !CHILD ? { defaultView: DEFAULT_VIEW } : {}), ...(AUTH_CONFIG ? { auth: AUTH_CONFIG } : {}) };
+    const cfg: ServerConfig = { ...(playAvailable() ? { play: true } : {}), ...(DOCKER_IMAGE && !CHILD ? { image: DOCKER_IMAGE } : {}), ...(SPECTATE ? { spectate: true } : {}), ...(!CHILD && !SPECTATE_LIVE ? { live: true, ...(world!.universe ? { universe: true } : {}) } : {}), ...(DEFAULT_DEMO && !CHILD ? { defaultDemo: DEFAULT_DEMO, ...(SPECTATE ? { demos: WARM_DEMOS } : {}) } : {}), ...(DEFAULT_VIEW && !CHILD ? { defaultView: DEFAULT_VIEW } : {}), ...(AUTH_CONFIG ? { auth: AUTH_CONFIG } : {}), ...(feedback ? { feedback: feedback.config } : {}) };
     res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
     return res.end(JSON.stringify(cfg));
+  }
+  if (req.url?.split('?')[0] === '/api/universe') { // the live world's mayors, for the home page and anyone curious (docs/multiplayer.md): names, ranks and residents, nothing private
+    res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify(CHILD || SPECTATE_LIVE ? { available: false } : { available: true, universe: !!world!.universe, online: net.mayorsOn, ...net.roster() }));
   }
   if (req.url?.split('?')[0] === '/api/servers') {
     res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
@@ -188,6 +231,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
       return res.end(JSON.stringify({ servers: Array.isArray(j.servers) ? j.servers : [] }));
     } catch { return res.end('{"servers":[]}'); } // no file, or one that does not parse: an empty list, which the page says in words
   }
+  if (feedback?.handle(req, res)) return;
   if (DEV_AUTH?.handle(req, res)) return;
   if (monitor.handle(req, res)) return;
   if (testCities?.handle(req, res)) return;
@@ -229,7 +273,7 @@ if (testCities) {
 
 // ---- main loop -----------------------------------------------------------------------
 function startLoop() {
-  setInterval(() => game.loop(), TICK_MS);
+  setInterval(() => { game.loop(); bots.tick(); }, TICK_MS);
   // a test city saves when it stops (and after its fill), not every 30 s: a big world takes seconds to write
   if (!CHILD) setInterval(() => save('autosave'), SAVE_EVERY_MS);
 }
@@ -247,7 +291,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => {
 
 http.listen(PORT, HOST, async () => {
   const lan = Object.values(networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.'))?.address;
-  console.log(`civitas server listening on http://${lan ?? HOST}:${PORT}  (ws same port)${SPECTATE ? ', read-only (SPECTATE)' : ''}${DEFAULT_DEMO && !CHILD ? `, default demo ${DEFAULT_DEMO}` : ''}`);
+  console.log(`civitas server listening on http://${lan ?? HOST}:${PORT}  (ws same port)${SPECTATE_DEMOS ? ', demos read-only, the live world open to mayors who sign in' : SPECTATE ? ', read-only (SPECTATE)' : ''}${DEFAULT_DEMO && !CHILD ? `, default demo ${DEFAULT_DEMO}` : ''}`);
   if (testCities && WARM_DEMOS.length) void testCities.warm(); // the default demo first, then the rest, one child at a time
   if (needsFill && DEMO) {
     net.accepting = false;
@@ -276,6 +320,21 @@ http.listen(PORT, HOST, async () => {
     net.accepting = true;
     console.log(`test city ${CITY}×${CITY} filled: ${r.pop} citizens after ${(r.ticks / 2400).toFixed(2)} days in ${r.seconds.toFixed(1)} s${r.settled ? '' : ' (still growing at the cap)'}`);
     save('fill');
+  }
+  if (BOTS) {
+    const seated = bots.start();
+    console.log(`bots: ${seated} of ${BOTS} mayors seated (${bots.list.map((b) => b.name).join(', ')})`);
+    if (seated && newUniverse && BOT_HEADSTART > 0) { // the towns get a start before anyone is let in
+      net.accepting = false; ready = false;
+      const t0 = performance.now(), ticks = Math.round(BOT_HEADSTART * TICKS_PER_DAY);
+      for (let i = 0; i < ticks; i++) {
+        game.step(); bots.tick(true);
+        if (i % 200 === 199) { fillProgress = { tick: i + 1, of: ticks, pop: world!.citizens.size }; await new Promise((r) => setImmediate(r)); }
+      }
+      ready = true; net.accepting = true;
+      console.log(`bots: ${BOT_HEADSTART} game days of head start in ${((performance.now() - t0) / 1000).toFixed(1)} s: ${world!.citizens.size} citizens`);
+      save('head start');
+    }
   }
   // a child world looks after itself: no clients for TEST_CITY_IDLE_MS and it saves and exits, parent or no parent
   if (CHILD && !process.env.DEMO_KEEP) watchIdle(() => net.connections, () => { console.log(`${DEMO ? `demo ${DEMO}` : 'test city'} idle, stopping`); save('idle'); process.exit(0); });

@@ -93,7 +93,7 @@ export class Harbours {
   private evCache = new Map<string, BoatEvent[]>();
 
   constructor(private w: World, private sim: Simulation | null = null) {
-    const sample = makeTerrainSampler(w.seed);
+    const sample = makeTerrainSampler(w.seed, w.universe);
     const env: WaterEnv = { tile: (x, y) => w.peekTile(x, y) ?? packTile(sample(x, y), false, 0, 0), aux: (x, y) => w.auxAt(x, y) };
     this.grid = new WaterGrid(env);
     const prev = w.onTileChanged;

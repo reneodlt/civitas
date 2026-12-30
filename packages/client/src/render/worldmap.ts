@@ -4,15 +4,17 @@ import {
 } from 'three';
 import {
   CHUNK_SIZE, SECTOR_CHUNKS, SECTOR_TILES, MAP_MAX_SECTORS, MapClass, mapClassOf, mapLevelOf, mapBuilding, rleDecode, terrainClass, makeTerrainSampler,
-  routeTiles, edgeAdjacent, MAP_LEVEL_BLOCK, type ParcelDTO, type PlayerDTO, type LineInfo, type RailLineDTO,
+  routeTiles, edgeAdjacent, MAP_LEVEL_BLOCK, type ParcelDTO, type PlayerDTO, type LineInfo, type RailLineDTO, type UniverseDef,
 } from '@msimcity/shared';
-import { unionOutline, type OutlineRun } from './parcels';
+import { unionOutline, innerBand, type OutlineRun } from './parcels';
+import { displayColour } from '../ownerColour';
 
 /**
  * The world map's drawing (docs/world-map.md section 1): the ground as textured cells built from the per-sector map
- * summaries the server sends (and the seed's terrain where nobody has built), parcels as owner-coloured fills and
- * union outlines of a constant screen width, transit lines as ribbons, and HTML labels that never overlap. Its own
- * Scene, so the 3D city costs nothing while the map is up. Coordinates are tiles: tile (x, y) is world (x, z = y).
+ * summaries the server sends (and the seed's terrain where nobody has built), parcels as owner-coloured union outlines
+ * of a constant screen width with a band inside them and a light fill, transit lines as ribbons, and HTML labels that
+ * never overlap. Its own Scene, so the 3D city costs nothing while the map is up. Coordinates are tiles: tile (x, y)
+ * is world (x, z = y).
  */
 
 /** Tiles a cell covers per level: L0 a sector at a texel per tile, L1 4×4 sectors at 4 tiles a texel, L2 16×16 sectors at 16. */
@@ -23,6 +25,25 @@ const CELL_CAP = 160;
 /** CPU time per frame for building cell textures, ms */
 const BUILD_BUDGET = 6;
 const skey = (sx: number, sy: number) => (sx + 0x8000) * 65536 + (sy + 0x8000);
+
+// ---- ownership (docs/world-map.md "Overlays") --------------------------------------------------------
+/**
+ * Owned land says whose it is at its edge, as in the 3D view (render/parcels.ts), a little stronger here because the
+ * map is about ownership: a light fill so land that is taken reads against land that is free, and the terrain, water
+ * and roads under it stay as clear as anywhere else. A parcel given a colour of its own on the map is filled a little
+ * more (somebody colour-coded it on purpose), a selected one more again, under its white outline.
+ */
+const FILL = 0.1, FILL_OWN_COLOUR = 0.15, FILL_SELECTED = 0.22;
+/** the band inside each owner's outline (`innerBand`): its strength at the boundary and one and two steps in */
+const BAND = [0.28, 0.11, 0.03];
+/**
+ * How wide a step of the band is, in tiles: the smallest of these that makes the whole band BAND_PX pixels or more, so
+ * it holds its width on screen as the map zooms. Fixed sizes, not the zoom itself, so the band is rebuilt only when the
+ * zoom crosses from one to the next; past the last (a 32-tile charter is then 16 pixels) the line and the fill carry it.
+ */
+const BAND_STEPS = [1, 1.5, 2, 3, 4, 6, 8], BAND_PX = 12;
+/** the ribbon round your own land, and round anyone else's; and the dark edge under both, this many pixels wider each side */
+const RIBBON_MINE = 0.95, RIBBON_THEIRS = 0.85, CASING = { px: 0.5, a: 0.35, colour: 0x10141b };
 
 // ---- colours ---------------------------------------------------------------------------------------
 const BASE: Record<number, number> = {
@@ -76,6 +97,7 @@ export class MapView {
   /** sectors asked for and when, so a request is not repeated while it is answered */
   private asked = MAP_LEVEL_BLOCK.map(() => new Map<number, number>());
   private fills = this.vcMesh(10);
+  private bands = this.vcMesh(10.5);
   private ribbons = this.vcMesh(11);
   private lineRibbons = this.vcMesh(12);
   private marks = this.vcMesh(13);
@@ -98,7 +120,7 @@ export class MapView {
 
   constructor(mount: HTMLElement) {
     this.scene.background = new Color(0x1d232b);
-    this.scene.add(this.fills, this.ribbons, this.lineRibbons, this.marks);
+    this.scene.add(this.fills, this.bands, this.ribbons, this.lineRibbons, this.marks);
     this.labelsEl = document.createElement('div');
     this.labelsEl.id = 'mapLabels';
     this.labelsEl.className = 'hidden';
@@ -112,9 +134,9 @@ export class MapView {
     return m;
   }
 
-  /** A new game: the seed's terrain, and nothing known of any sector. */
-  reset(seed: number) {
-    this.sampler = makeTerrainSampler(seed);
+  /** A new game: the seed's terrain (with a universe's dry rise under every town, shared/src/universe.ts), and nothing known of any sector. */
+  reset(seed: number, universe?: UniverseDef) {
+    this.sampler = makeTerrainSampler(seed, universe);
     for (const m of this.sectors) m.clear();
     for (const m of this.asked) m.clear();
     this.parcelSig = '';
@@ -179,10 +201,10 @@ export class MapView {
     return out;
   }
 
-  /** The parcels and owners; redrawn only when what is drawn changed (a parcels message mostly carries new stats). */
-  setParcels(parcels: Iterable<ParcelDTO>, players: Map<string, PlayerDTO>) {
-    this.parcels = [...parcels]; this.players = players;
-    let sig = '';
+  /** The parcels and owners, and who is looking; redrawn only when what is drawn changed (a parcels message mostly carries new stats). */
+  setParcels(parcels: Iterable<ParcelDTO>, players: Map<string, PlayerDTO>, me = '') {
+    this.parcels = [...parcels]; this.players = players; this.me = me;
+    let sig = `${me};`;
     for (const p of this.parcels) sig += `${p.id},${p.owner},${p.name},${p.x},${p.y},${p.w},${p.h},${p.group},${p.color};`;
     for (const o of new Set(this.parcels.map((p) => p.owner))) { const pl = players.get(o); sig += `${o}=${pl?.name},${pl?.color};`; }
     if (sig === this.parcelSig) return;
@@ -191,6 +213,9 @@ export class MapView {
     this.overlayDirty = true; this.labelsDirty = true;
   }
   private parcelSig = '';
+  private me = '';
+  /** an owner's colour as every view shows it (ownerColour.ts): one that reads as a line and as a label */
+  private colourOf(owner: string) { return displayColour(this.players.get(owner)?.color ?? 0xffffff); }
   setSelection(ids: Iterable<number>, marks: MapMark[]) {
     const sel = [...ids], sig = JSON.stringify([sel, marks]);
     if (sig === this.selSig) return;
@@ -219,7 +244,9 @@ export class MapView {
     this.overlayDirty = true; this.labelsDirty = true;
   }
   /** outlines of each estate or lone parcel, and of each owner's land, worked out when the parcels change (not with the zoom) */
-  private outlines: { shapes: OutlineRun[][]; owners: { colour: number; runs: OutlineRun[] }[] } | null = null;
+  private outlines: { shapes: OutlineRun[][]; owners: { colour: number; mine: boolean; runs: OutlineRun[] }[] } | null = null;
+  /** the step (BAND_STEPS) the bands were last built at, 0 when they must be built again */
+  private bandStep = 0;
 
   // ---- per frame -------------------------------------------------------------------------------------
   /** The ground area in view, in tiles (a top-down camera: the view's half extents round the target, a little over). */
@@ -343,17 +370,17 @@ export class MapView {
       pos.push(x0, 0, z0, x1, 0, z0, x1, 0, z1, x0, 0, z0, x1, 0, z1, x0, 0, z1);
       for (let i = 0; i < 6; i++) cols.push(c.r, c.g, c.b, a);
     };
+    /** rows reach over the corners and columns stop short of them, so no corner is drawn twice (`cont`: render/parcels.ts) */
     const ribbon = (pos: number[], cols: number[], runs: OutlineRun[], w: number, c: Color, a: number) => {
       for (const r of runs) {
-        if (r.horiz) quad(pos, cols, r.a - w, r.at - w, r.b + w, r.at + w, c, a);
+        if (r.horiz) quad(pos, cols, r.cont ? r.a + w : r.a - w, r.at - w, r.b + w, r.at + w, c, a);
         else quad(pos, cols, r.at - w, r.a + w, r.at + w, r.b - w, c, a);
       }
     };
-    const colourOf = (owner: string) => this.players.get(owner)?.color ?? 0xffffff;
     // fills, in the parcel's own colour or its owner's
     for (const p of this.parcels) {
-      col.setHex(p.color ?? colourOf(p.owner));
-      quad(fp, fc, p.x, p.y, p.x + p.w, p.y + p.h, col, this.selected.has(p.id) ? 0.42 : 0.24);
+      col.setHex(p.color ?? this.colourOf(p.owner));
+      quad(fp, fc, p.x, p.y, p.x + p.w, p.y + p.h, col, this.selected.has(p.id) ? FILL_SELECTED : p.color !== undefined ? FILL_OWN_COLOUR : FILL);
     }
     if (!this.outlines) {
       const byOwner = new Map<string, ParcelDTO[]>(), byShape = new Map<string, ParcelDTO[]>();
@@ -362,13 +389,19 @@ export class MapView {
         const shape = p.group !== undefined ? `g${p.group}` : `p${p.id}`;
         let s = byShape.get(shape); if (!s) byShape.set(shape, (s = [])); s.push(p);
       }
-      this.outlines = { shapes: [...byShape.values()].map((l) => unionOutline(l)), owners: [...byOwner].map(([o, l]) => ({ colour: colourOf(o), runs: unionOutline(l) })) };
+      // your own land last: where two owners meet, yours is the ribbon seen
+      this.outlines = { shapes: [...byShape.values()].map((l) => unionOutline(l)), owners: [...byOwner].map(([o, l]) => ({ colour: this.colourOf(o), mine: o === this.me, runs: unionOutline(l) })).sort((a, b) => Number(a.mine) - Number(b.mine)) };
+      this.bandStep = 0;
     }
+    this.buildBands(wpp);
     // between one owner's estates and lone parcels a thin dark line, round each owner's land a ribbon in its colour
     const thin = Math.max(0.06, wpp * 0.7), thick = Math.max(0.12, wpp * 1.6);
     col.setHex(0x111418);
     for (const runs of this.outlines.shapes) ribbon(rp, rc, runs, thin, col, 0.55);
-    for (const o of this.outlines.owners) { col.setHex(o.colour); ribbon(rp, rc, o.runs, thick, col, 0.95); }
+    // each on a dark edge a little wider than itself, so teal on grass and cream on sand are still lines
+    col.setHex(CASING.colour);
+    for (const o of this.outlines.owners) ribbon(rp, rc, o.runs, thick + wpp * CASING.px, col, CASING.a);
+    for (const o of this.outlines.owners) { col.setHex(o.colour); ribbon(rp, rc, o.runs, thick, col, o.mine ? RIBBON_MINE : RIBBON_THEIRS); }
     // selected parcels and their estates: white
     const sel = this.parcels.filter((p) => this.selected.has(p.id));
     if (sel.length) {
@@ -406,6 +439,26 @@ export class MapView {
     }
   }
 
+  /** The bands inside each owner's outline, built again only when the parcels changed or the zoom crossed to another step. */
+  private buildBands(wpp: number) {
+    const step = BAND_STEPS.find((s) => s * BAND.length >= wpp * BAND_PX) ?? BAND_STEPS[BAND_STEPS.length - 1];
+    if (step === this.bandStep || !this.outlines) return;
+    this.bandStep = step;
+    const pos: number[] = [], cols: number[] = [], col = new Color();
+    for (const o of this.outlines.owners) {
+      col.setHex(o.colour);
+      innerBand(o.runs, step, BAND, (ax, az, aa, bx, bz, ba, cx, cz, ca) => {
+        pos.push(ax, 0, az, bx, 0, bz, cx, 0, cz);
+        cols.push(col.r, col.g, col.b, aa, col.r, col.g, col.b, ba, col.r, col.g, col.b, ca);
+      });
+    }
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new Float32BufferAttribute(cols, 4));
+    this.bands.geometry.dispose();
+    this.bands.geometry = g;
+  }
+
   // ---- labels ---------------------------------------------------------------------------------------------
   private buildLabels() {
     for (const l of this.labels) l.el?.remove();
@@ -421,7 +474,7 @@ export class MapView {
         const cl = [p]; seen.add(p.id);
         for (let i = 0; i < cl.length; i++) for (const q of list) if (!seen.has(q.id) && edgeAdjacent(cl[i], q)) { seen.add(q.id); cl.push(q); }
         const b = bbox(cl);
-        out.push({ text: nameOf(owner), x: b.x + b.w / 2, z: b.y + b.h / 2, w: b.w, h: b.h, kind: 'owner', colour: this.players.get(owner)?.color ?? 0xffffff });
+        out.push({ text: nameOf(owner), x: b.x + b.w / 2, z: b.y + b.h / 2, w: b.w, h: b.h, kind: 'owner', colour: this.colourOf(owner) });
       }
     }
     // estates and lone parcels: their name, over their biggest rectangle
@@ -430,7 +483,7 @@ export class MapView {
     for (const list of shapes.values()) {
       const big = list.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a));
       const b = bbox(list);
-      out.push({ text: big.name, x: big.x + big.w / 2, z: big.y + big.h / 2, w: b.w, h: b.h, kind: 'parcel', colour: big.color ?? this.players.get(big.owner)?.color ?? 0xffffff });
+      out.push({ text: big.name, x: big.x + big.w / 2, z: big.y + big.h / 2, w: b.w, h: b.h, kind: 'parcel', colour: big.color ?? this.colourOf(big.owner) });
     }
     // lines: their number or name, at the middle of the route
     const lineLabel = (text: string, pts: number[], colour: number) => {

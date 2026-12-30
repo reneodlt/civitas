@@ -1,5 +1,5 @@
 import {
-  MOTORWAY_KIND,
+  MOTORWAY_KIND, townAt, townCount,
   ruleLines, turnAllowed, TICKS_PER_DAY, TICKS_PER_HOUR, gameMin, MAX_LEVEL, WALK_SPEED, DRIVE_SPEED, pedestrianDeliveryOpen, auxClass, oneWayDir, carStepOk, SERVICE_RADIUS, TRAFFIC_TUNING as TT, signalWaitMax,
   DRIVE_MIN_TILES, CAR_FETCH_RADIUS, PARK_RADIUS, PARKING_FEE, KERB_CAP, FREIGHT_TRIPS_PER_LEVEL_PER_DAY, VISITORS_PER_100_PEAK_HOUR,
   KIND_ID, campStage, chainActive,
@@ -144,6 +144,14 @@ function newKind(seen: Set<number>, b: Building): boolean {
 
 export class Simulation {
   population = 0; jobs = 0; employed = 0; vacantJobs = 0;
+  /**
+   * A universe's towns (shared/src/universe.ts townAt, docs/multiplayer.md): each row of charters keeps its own count of
+   * jobs, working-age people and vacancies, so its homes and shops grow against each other as a single town's do, and
+   * a newcomer's first streets do not wait on what the rest of the world lacks. Null anywhere else: one world, one count.
+   */
+  private towns: { jobs: Int32Array; adults: Int32Array; people: Int32Array; vacant: Int32Array } | null = null;
+  /** Vacant jobs where (x, y) is: the town's in a universe, the world's elsewhere. */
+  private vacantAt(y: number) { const u = this.w.universe; return u && this.towns ? this.towns.vacant[townAt(y, u)] : this.vacantJobs; }
   /** children in town (families move in with them, sim/families.ts): homes are built for the grown-ups the jobs need */
   children = 0;
   moving = 0; driving = 0; outAndAbout = 0; parkedCars = 0;
@@ -272,7 +280,7 @@ export class Simulation {
     this.schools.onGraduated = (c) => this.skills.graduated(c);
     const make = (id: number, home: Building, age: number, health: number, edu?: EduFields) => this.makeCitizen(id, home, age, health, edu);
     this.families = new Families(w, this.skills, this.gateways, {
-      make, follow: (p, c) => this.followIn(p, c), settle: (p) => { if (this.vacantJobs > 0) this.findJob(p); },
+      make, follow: (p, c) => this.followIn(p, c), settle: (p) => { if (this.vacantAt(p.hy) > 0) this.findJob(p); },
     });
     this.learning = new Learning(w, this.schools, this.skills, this.gateways, {
       make, classTrip: (c, x, y) => this.classTrip(c, x, y), rehome: (c, b) => this.moveHome(c, b, c.hh), leave: (c) => this.leaveTown(c),
@@ -851,6 +859,8 @@ export class Simulation {
       return s;
     };
     this.services.length = 0;
+    const u = w.universe, n = u ? townCount(u) : 0;
+    const towns = u ? { jobs: new Int32Array(n), adults: new Int32Array(n), people: new Int32Array(n), vacant: new Int32Array(n) } : null;
     for (const b of w.buildings.values()) {
       const s = bucket(w.parcelIdAt(b.x, b.y));
       if (b.level > 0) { s.buildings++; s.value += buildingValue(b.id, b.level); } // book value (docs/world-map.md)
@@ -860,11 +870,13 @@ export class Simulation {
       const cap = capacityOf(b.id, b.level);
       s.jobs += cap; s.employed += b.occupants; s.byKind[b.id] += cap; s.staffed[b.id] += b.occupants;
       jobs += cap; employed += b.occupants;
+      if (towns) { const t = townAt(b.y, u!); towns.jobs[t] += cap; towns.vacant[t] += cap - b.occupants; }
       if (isServiceId(b.id) && b.occupants > 0) this.services.push(b);
     }
     for (const site of w.sites.values()) bucket(w.parcelIdAt(site.x, site.y)).sites++;
     let moving = 0, driving = 0, out = 0, parked = 0, children = 0;
     for (const c of w.citizens.values()) {
+      if (towns) { const t = townAt(c.hy, u!); towns.people[t]++; if (c.stage !== LifeStage.Child) towns.adults[t]++; }
       if (c.stage === LifeStage.Child) children++;
       if (c.state === S.ToWork || c.state === S.ToHome || c.state === S.ToSite || c.state === S.ToVenue) { moving++; if (c.leg?.drive) driving++; }
       if (c.state === S.AtVenue) out++;
@@ -873,6 +885,7 @@ export class Simulation {
     for (const v of w.vehicles.values()) if (v.phase !== 'dwell') { moving++; driving++; } else parked++;
     this.population = w.citizens.size; this.children = children;
     this.jobs = jobs; this.employed = employed; this.vacantJobs = jobs - employed;
+    this.towns = towns;
     this.moving = moving; this.driving = driving; this.outAndAbout = out; this.parkedCars = parked;
     const housed = new Map<string, number>(), filled = new Map<string, number>();
     for (const p of w.parcels.values()) {
@@ -996,8 +1009,9 @@ export class Simulation {
    */
   private growth() {
     const w = this.w;
-    const rDemand = Math.max(0, this.jobs - (this.population - this.children) + 6); // the children of families moving in take beds, not jobs
-    const cDemand = Math.max(0, this.population - this.jobs + 6);
+    const worldR = Math.max(0, this.jobs - (this.population - this.children) + 6); // the children of families moving in take beds, not jobs
+    const worldC = Math.max(0, this.population - this.jobs + 6);
+    const u = w.universe, towns = u ? this.towns : null; // a universe's towns each have their own demand (docs/multiplayer.md)
     const merges: MergePlan[] = [];
     const claimed = new Set<number>(); // tiles under a merge planned this pass
     this.held?.(claimed); // tiles on fire (sim/fires.ts): nothing grows into or out of a burning building
@@ -1017,6 +1031,9 @@ export class Simulation {
       if (b.level > 0 && b.occupants < capacityOf(b.id, b.level) * 0.7) continue;
       const canUp = b.level < topLevelOf(b.id);
       if (!canUp && !GROW_FORMS[b.zone].length) continue;
+      const town = towns ? townAt(b.y, u!) : -1;
+      const rDemand = towns ? Math.max(0, towns.jobs[town] - towns.adults[town] + 6) : worldR;
+      const cDemand = towns ? Math.max(0, towns.people[town] - towns.jobs[town] + 6) : worldC;
       let p = Math.min(0.6, (b.zone === Zone.Residential ? (rDemand > 0 || !this.start.youngTown(b) ? rDemand : START_TUNING.youngDemand) : cDemand) / 30) * 0.25; // a new town's first homes grow without the world's job surplus (sim/firstfive.ts)
       let cov = 1;
       if (b.zone === Zone.Residential) {
@@ -1164,7 +1181,7 @@ export class Simulation {
       const cap = capacityOf(b.id, b.level);
       const queued = this.gateways.pendingAt(b.x, b.y); // newcomers already on their way through a gateway
       if (b.occupants + queued >= cap || (b.occupants + queued >= cap - 1 && (b.holdUntil ?? 0) > w.tick)) continue; // the last bed is held for a family
-      if (this.vacantJobs <= 0 && Math.random() > 0.05 && !this.start.followers(b)) continue; // a new town's first beds fill behind a wage (sim/firstfive.ts)
+      if (this.vacantAt(b.y) <= 0 && Math.random() > 0.05 && !this.start.followers(b)) continue; // a new town's first beds fill behind a wage (sim/firstfive.ts)
       // a merged block or tower fills like the lots it replaced: one chance per dozen beds (a 1×1 home holds at most 12)
       const tries = cap > 12 ? Math.ceil(cap / 12) : 1;
       for (let i = 0; i < tries; i++) {
@@ -1183,7 +1200,7 @@ export class Simulation {
     w.addCitizen(c);
     home.occupants++;
     this.start.settled(c); // the first settlers on a player's land (sim/firstfive.ts)
-    if (this.vacantJobs > 0) this.findJob(c);
+    if (this.vacantAt(home.y) > 0) this.findJob(c);
     this.families.join(c, home, false); // about a fifth come with a partner and children (sim/families.ts)
   }
   // ---- migration through gateways (sim/gateways.ts) ------------------------------
@@ -1299,7 +1316,7 @@ export class Simulation {
     if (c.mig === MIG.In) {
       c.mig = 0; c.gx = undefined; c.gy = undefined;
       this.start.settled(c); // the first settlers on a player's land (sim/firstfive.ts)
-      if (this.vacantJobs > 0 && c.stage === LifeStage.Adult && !c.study) this.findJob(c); // not the children or students moving in
+      if (this.vacantAt(c.hy) > 0 && c.stage === LifeStage.Adult && !c.study) this.findJob(c); // not the children or students moving in
       return;
     }
     if (c.mig === MIG.Out) { // arrived at the gate (or gave up on the trip): gone, and the bed is free
@@ -1354,7 +1371,11 @@ export class Simulation {
     }
     let x0 = c.hx, y0 = c.hy, x1 = c.hx, y1 = c.hy;
     const full = new Set<Building>(), kinds = new Set<number>();
+    // in a universe people work in their own town (docs/multiplayer.md): the regional road joins the towns, and a search along it would
+    // find the next town's vacancies a hundred tiles off, a day's walk that empties one town's homes into another's shops
+    const u = w.universe, town = u ? townAt(c.hy, u) : -1;
     const isGoal = (x: number, y: number) => {
+      if (u && townAt(y, u) !== town) return false;
       if (x < x0) x0 = x; else if (x > x1) x1 = x;
       if (y < y0) y0 = y; else if (y > y1) y1 = y;
       const t = w.peekTile(x, y);
@@ -1384,7 +1405,9 @@ export class Simulation {
    */
   private jobOptions(c: Citizen, except?: Building): { b: Building; path: number[]; place: number } | null {
     const w = this.w, sk = this.skills, edu = c.edu, kinds = new Set<number>();
+    const u = w.universe, town = u ? townAt(c.hy, u) : -1; // their own town only, as findJob
     const rs = findPaths(w, c.hx, c.hy, (x, y) => {
+      if (u && townAt(y, u) !== town) return false;
       const t = w.peekTile(x, y);
       if (t === undefined || isRoad(t) || !hasJobs(zoneOf(t))) return false;
       const b = w.buildings.get(tileKey(x, y));
@@ -1409,6 +1432,7 @@ export class Simulation {
     c.phase = occ.rotate ? Math.floor(Math.random() * c.cycle.length) : 0;
     c.car = c.car || this.w.ownsCar(c.id, b.id); // a better job can mean a car
     if (this.vacantJobs > 0) this.vacantJobs--;
+    if (this.towns) { const t = townAt(b.y, this.w.universe!); if (this.towns.vacant[t] > 0) this.towns.vacant[t]--; }
     this.scheduleNext(c);
     this.start.hired(c, b); // a starter yard's crew sets out now (sim/firstfive.ts)
   }
@@ -1562,7 +1586,9 @@ export class Simulation {
       if (lb && this.tripToVenue(c, lb.x, lb.y, then)) return true;
     }
     const fx = Math.floor(c.x), fy = Math.floor(c.y);
+    const u = w.universe, town = u ? townAt(c.hy, u) : -1; // a universe: their own town's shops, not a walk up the regional road to the next one's
     const r = findPath(w, fx, fy, (x, y) => {
+      if (u && townAt(y, u) !== town) return false;
       const key = tileKey(x, y);
       const b = w.buildings.get(key);
       if (!b || b.zone !== Zone.Commercial || b.level === 0) return false;
@@ -2284,7 +2310,9 @@ export class Simulation {
       if (t > maxTotal) maxTotal = t;
     }
     if (maxScore === -Infinity) return false; // nothing to build anywhere
+    const u = w.universe, town = u ? townAt(c.hy, u) : -1; // a universe: builders build their own town
     const r = findBest(w, fx, fy, (x, y) => {
+      if (u && townAt(y, u) !== town) return null;
       const s = w.sites.get(tileKey(x, y));
       return s ? siteScore(s) : null;
     }, 2500, maxScore, maxTotal);
@@ -3179,7 +3207,7 @@ export class Simulation {
     const at: [number, number] = v.parkedAt ? parseKey(v.parkedAt) : [Math.floor(v.x), Math.floor(v.y)];
     this.releaseParking(v);
     v.phase = 'back';
-    const dest: [number, number] = v.vkind === VehicleKind.Visitor && this.entries.length ? this.entries[Math.floor(Math.random() * this.entries.length)] : v.from;
+    const dest: [number, number] = v.vkind === VehicleKind.Visitor && this.entries.length ? (w.universe ? this.entryNear(at) : this.entries[Math.floor(Math.random() * this.entries.length)]) : v.from;
     // a delivery or an emergency that went down a pedestrian street drives out of it again (roadclass.ts)
     const service = v.vkind === VehicleKind.Freight || v.vkind === VehicleKind.FireEngine || v.vkind === VehicleKind.Ambulance || v.vkind === VehicleKind.Patrol;
     const route = findRoute(w, at[0], at[1], dest[0], dest[1], this.control.costFor(v), undefined, undefined, undefined, undefined, service, false, this.control.isLorry(v));
@@ -3265,9 +3293,16 @@ export class Simulation {
   }
 
   /** Pick a destination for one dispatched trip and put the vehicle on the road. Returns the route searches spent. */
+  /** The entry nearest a tile: in a universe a visitor leaves by the gate of the town they are in, not by one picked from every town's. */
+  private entryNear(at: [number, number]): [number, number] {
+    let best = this.entries[0], bd = Infinity;
+    for (const e of this.entries) { const d = Math.abs(e[0] - at[0]) + Math.abs(e[1] - at[1]); if (d < bd) { bd = d; best = e; } }
+    return best;
+  }
   private startTrip(job: DispatchJob): number {
-    const w = this.w;
-    const reachable = (t: Building) => w.hasRoadAccess(t.x, t.y);
+    const w = this.w, u = w.universe;
+    // in a universe what comes in at a town's gate is for that town
+    const reachable = (t: Building) => w.hasRoadAccess(t.x, t.y) && (!u || !job.entry || townAt(t.y, u) === townAt(job.entry[1], u));
     if (job.vkind === VehicleKind.Freight && job.entry) {
       // an import: a lorry from the motorway connection to a shop, and back out the way it came
       const from = job.entry;
@@ -3283,7 +3318,7 @@ export class Simulation {
       // close as the crow flies but not by road: search the roads instead
       const r = findBest(w, from[0], from[1], (x, y) => {
         const c = w.buildings.get(tileKey(x, y));
-        return c && (c.zone === Zone.Commercial || c.zone === Zone.Office) && c.level > 0 ? 5 * Math.random() + c.level : null;
+        return c && (c.zone === Zone.Commercial || c.zone === Zone.Office) && c.level > 0 && (!u || townAt(y, u) === townAt(from[1], u)) ? 5 * Math.random() + c.level : null;
       }, VISITOR_NODES, VISITOR_MAX_SCORE);
       if (r) this.spawnVehicle(VehicleKind.Visitor, from, [r.gx, r.gy], null);
       return 3;
@@ -3324,7 +3359,7 @@ export class Simulation {
       if (this.spawnVehicle(VehicleKind.Freight, [b.x, b.y], [t.x, t.y], owner)) return 1;
       const r = findBest(w, b.x, b.y, (x, y) => {
         const c = w.buildings.get(tileKey(x, y));
-        return c && c.zone === Zone.Commercial && c.level > 0 ? c.level * 2 + 3 * Math.random() : null;
+        return c && c.zone === Zone.Commercial && c.level > 0 && (!u || townAt(y, u) === townAt(b.y, u)) ? c.level * 2 + 3 * Math.random() : null;
       }, FREIGHT_NODES, FREIGHT_MAX_SCORE);
       if (r) this.spawnVehicle(VehicleKind.Freight, [b.x, b.y], [r.gx, r.gy], owner);
       return 3;

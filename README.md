@@ -24,7 +24,7 @@ Open `http://<your-lan-ip>:5173/` (the Vite banner lists the addresses). The pag
 
 1. **Explore a city**: a card for every demo the server lists (London, the showcase, the focused demos), live status while one is built; **Open** goes to `?demo=<id>`, read-only on a public showcase.
 2. **Play**: your own city in this browser, no server and no account: **Continue**, **New game from zero** or **Sandbox**. The game server serves the offline build at `/play/`, saves live in this browser (docs/local-mode.md).
-3. **Multiplayer**: the public servers in `packages/server/servers.json` (ours is listed as closed until sign-in exists), and on a dev or UAT server "This server's live world" with the mayor-name join form, folded.
+3. **Multiplayer**: the public servers in `packages/server/servers.json`, and this server's own live world whenever it can be joined: its mayors (and how many of them the server plays), the charters left, and **Sign in to play** on a server with sign-in or the mayor-name join form on a dev server (docs/multiplayer.md). `/?world` is the live world itself.
 
 Above these sits a **showreel** strip: ten building thumbnails, three short clips of the Showcase and three lines on how it plays, all pre-rendered (so the page has no WebGL) by `node packages/client/scripts/showreel.mjs` into `packages/client/src/showreel/` (docs/demo.md, "Showreel").
 
@@ -40,7 +40,13 @@ Production: `npm run build` (add `npm run build:local` for `/play/`) then `npm s
 client, the offline build under `/play/` and the WebSocket on one port (default 8080). A `Dockerfile` is included;
 mount `/data` to keep the world across restarts.
 
-Environment: `PORT`, `HOST`, `SEED` (new worlds only), `WORLD_FILE`, `STATIC_DIR`, `PLAY_DIR` (the offline build), `SERVERS_FILE` (the Multiplayer list), `GIT_SHA` (the home page footer's build id; a Docker build arg).
+Environment: `PORT`, `HOST`, `SEED` (new worlds only), `WORLD_FILE`, `STATIC_DIR`, `PLAY_DIR` (the offline build), `SERVERS_FILE` (the Multiplayer list), `GIT_SHA` (the home page footer's build id; a Docker build arg). Player feedback (the feedback chip, the home page footer) is kept in `feedback.jsonl` beside the world and can be opened as GitHub issues: `FEEDBACK_GITHUB_REPO`, `FEEDBACK_GITHUB_TOKEN`, [docs/feedback.md](docs/feedback.md).
+Your own server in a container: `docker compose up` (builds the image, a universe with three bot mayors, the world in a volume), then http://localhost:8080;
+`.github/workflows/docker.yml` publishes the image to the GitHub Container Registry, and `DOCKER_IMAGE` puts its `docker run` line on the home page (`docs/multiplayer.md`, "Your own server").
+A shared world for many mayors (`docs/multiplayer.md`): `START=universe` makes a new live world a universe, a frontier with a free charter, a road in
+and a gate for every mayor (`MAYORS`, default 16) on one regional road; `BOTS=n` seats n mayors the server plays among them, so the first people
+have neighbours, and `BOT_HEADSTART=d` plays a new universe d game days before anyone is let in. `START=frontier` is the single-charter frontier.
+`SPECTATE=demos` (with sign-in) is a read-only showcase of the demos and an open live world at once. `npm run universe:check` tests the rules.
 Sign-in (`docs/accounts.md`): `HANKO_API_URL` asks for a Hanko sign-in before the live world (`HANKO_AUDIENCE` checks the token's audience);
 `DEV_AUTH_USERS="ana:pass,ben:pass"` is the built-in test sign-in for dev and UAT (`DEV_AUTH_SECRET` keeps its tokens across restarts).
 Accounts are bound to mayors in `ACCOUNTS_FILE` (default `accounts.json` beside the world file); `AUTH_CLAIM_EXISTING=1` lets a signed-in
@@ -623,8 +629,9 @@ hot shard could later be rewritten in Go or Rust without the client noticing.
 
 ## Roadmap
 
-- Accounts: sign-in with Hanko (or the dev sign-in) has landed for the live world (`docs/accounts.md`); in-game account
-  settings, parcel protection, rate limits and admin tools are still to come (the remaining list is in that doc).
+- Accounts: sign-in with Hanko (or the dev sign-in) has landed for the live world (`docs/accounts.md`), and a public shared
+  world with it: a universe of charters with the server's own mayors in it, land and road protection and rate limits
+  (`docs/multiplayer.md`). In-game account settings, admin tools and chat are still to come (the lists are in those docs).
 - Region sharding: one simulation process per block of chunks, a gateway that
   routes subscriptions, and citizen hand-off between shards.
 - Database-backed store (Postgres for parcels/players, chunk blobs in object
@@ -634,7 +641,8 @@ hot shard could later be rewritten in Go or Rust without the client noticing.
 - Selling parcels and a market land value (subdividing and combining are on the world map), utilities, avenues and transit,
   and a proper economy loop for commercial/industrial income.
 - Frustum-based subscriptions instead of a radius (far out, the world map takes over: docs/world-map.md).
-- Griefing controls: public roads can currently be bulldozed by anyone.
+- Griefing controls: a public road beside someone's land is now theirs alone to take up, and a universe's regional road and
+  held land are protected (`docs/multiplayer.md`); a public road in open country can still be bulldozed by anyone.
 
 ## Licence and contributing
 

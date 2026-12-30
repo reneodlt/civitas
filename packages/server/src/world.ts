@@ -5,7 +5,7 @@ import {
   isJunctionAux, isRingAux, isIslandAux, isFlyoverAux, islandOf, isArmPos, RING_POS, Terrain, isBridgeAux, bridgeSpanAt,
   isClassAux, isDividedAux, divJunction, CLASS_JUNCTION, twinTileOf, auxDir, classByte, RoadCls, noFrontageAux, MOTORWAY_KIND, classDef, auxClass, ROAD_UPKEEP,
   isMiniAux, isBigIslandAux, isRingClassAux, isDeckClassAux, bigRingAt, junctionGroup, linkedDegree, ruleEmpty, busLaneOk, streetRuleUpkeep, StreetRule, type RoadRule, type RoadRuleDTO, type JunctionGroup,
-  type TransitLine, type ParcelDTO, type ParcelStats, type PlayerDTO, type Counter, TICKS_PER_DAY,
+  type TransitLine, type ParcelDTO, type ParcelStats, type PlayerDTO, type Counter, TICKS_PER_DAY, type UniverseDef,
   type LedgerCat, type LedgerDTO, type FinanceDTO, ECONOMY_TUNING, spendableMoney, stopName, planCombine, planSplit, KIND_NAMES, isBuildable, type SeaGate, type EduFields, hasPolicy, type PolicyId,
 } from '@msimcity/shared';
 import { LIFE, stageFor } from './sim/life';
@@ -81,6 +81,19 @@ export interface Player {
   admin?: { since: number };
   /** settlement rank and milestone feed (ranks.ts); saved with the player, absent in older saves (derived on first use) */
   ranks?: RankState;
+  /** a mayor the server plays (bots.ts, docs/multiplayer.md): never an account's, and marked as a bot wherever it is listed; saved */
+  bot?: boolean;
+  /** a bot's plan (bots.ts BotPlan): where it has got to, so a restart carries on; saved */
+  plan?: unknown;
+}
+
+/** A frontier's free charter (seed.ts): its first square of land, the road end inside it, and who was given it. */
+export interface Charter {
+  x: number; y: number; w: number; h: number;
+  home: [number, number];
+  /** the universe slot it stands on (shared/src/universe.ts); 0 for a single frontier's */
+  k: number;
+  owner?: string;
 }
 
 /** Anything that moves along a path; drivers also live in a traffic lane. */
@@ -238,8 +251,17 @@ export const citizenLater = (): Pick<Citizen, 'skill' | 'drain' | 'grad' | 'appr
 /** The people sharing one home as a family: partners, their children, adult children who have not moved out. */
 export interface Household { id: number; sn: number; ids: number[] }
 
-const PALETTE = [0xe6194b, 0x3cb44b, 0xffe119, 0x4363d8, 0xf58231, 0x911eb4, 0x42d4f4, 0xf032e6,
-  0xbfef45, 0xfabed4, 0x469990, 0xdcbeff, 0x9a6324, 0xfffac8, 0x800000, 0xaaffc3, 0x808000, 0xffd8b1, 0x000075];
+/**
+ * The colours mayors are dealt. A mayor's colour is a thin line round their land, a swatch in a list and their name on
+ * a dark bar, so every one has to read as all three: ten deeper colours and ten lighter ones round the hues, all
+ * within the lightness the client shows unchanged (OKLab L 0.62 to 0.88, client/src/ownerColour.ts: nothing here needs
+ * rescuing, as the navy, maroon and cream of the list this replaces did). Any two are at least 0.10 apart in OKLab,
+ * and each is at least that far from the grass it is drawn on, which is why the greens are all in the lighter ten: a
+ * deeper green is the grass. The order puts unlike colours side by side, hue and lightness both changing from one to
+ * the next: a taken colour falls to the next free one (getOrCreatePlayer), and that should not be its near twin.
+ */
+const PALETTE = [0xdf587a, 0x9ebbfc, 0x1aa29a, 0xfda55b, 0xde6ec1, 0x26d3fc, 0xc99c1a, 0xf695e3, 0x1dafde, 0xfacc4b,
+  0xaa6cdc, 0x2bf0e0, 0xcf7215, 0xfdacb4, 0x9495fb, 0x5ad894, 0xfb745a, 0xe6c1fd, 0x368ef2, 0xb5e473];
 
 export const emptyStats = (): ParcelStats => ({
   population: 0, jobs: 0, employed: 0, roads: 0, taxToday: 0, taxYesterday: 0,
@@ -321,6 +343,11 @@ export class World {
   /** a frontier's road end, where a new player first looks, and the free charter the first player gets; saved */
   home?: [number, number];
   charter?: { x: number; y: number; w: number; h: number };
+  /**
+   * Every charter on a frontier (docs/multiplayer.md): the seeded one (the same object as `charter`) and, in a universe,
+   * one more for each mayor slot opened so far (seed.ts openCharter). `owner` is set when a mayor is given it; saved.
+   */
+  charters: Charter[] = [];
   dirtyParcels = new Set<number>();
   removedParcels = new Set<number>();
   playersDirty = false;
@@ -332,8 +359,19 @@ export class World {
 
   private sampler: (x: number, y: number) => number;
 
-  constructor(public seed: number) {
-    this.sampler = makeTerrainSampler(seed);
+  /**
+   * @param universe a universe's layout (shared/src/universe.ts, docs/multiplayer.md): a charter site for every mayor and a
+   *  dry rise under each, so it has to be known before the first chunk is made; saved with the world
+   */
+  constructor(public seed: number, readonly universe?: UniverseDef) {
+    this.sampler = makeTerrainSampler(seed, universe);
+  }
+
+  /** The charter a mayor holds on a frontier, if any. */
+  charterOf(id: string): Charter | undefined {
+    // a charter nobody was handed (a save from before charters had owners, a world built by hand) is its corner's owner's
+    for (const c of this.charters) if ((c.owner ?? this.parcelAt(c.x, c.y)?.owner) === id) return c;
+    return undefined;
   }
 
   // ---- chunks & tiles -------------------------------------------------
@@ -1179,7 +1217,10 @@ export class World {
     if (!p) {
       let h = 0;
       for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-      p = { id, name, color: PALETTE[Math.abs(h) % PALETTE.length], money: startMoney, tech: [], progress: emptyProgress() };
+      // the colour the name hashes to, or the next one no mayor has yet: neighbours on a shared map should not look alike while colours last
+      const used = new Set<number>(); for (const q of this.players.values()) used.add(q.color);
+      let ci = Math.abs(h) % PALETTE.length; for (let i = 0; i < PALETTE.length && used.has(PALETTE[ci]); i++) ci = (ci + 1) % PALETTE.length;
+      p = { id, name, color: PALETTE[ci], money: startMoney, tech: [], progress: emptyProgress() };
       this.players.set(id, p);
       this.playersDirty = true;
     }
@@ -1188,7 +1229,7 @@ export class World {
   /** `ledger`: include the day's money ledger (net.ts sends it once a game hour, not with every money change) */
   playerDTO(p: Player, online: boolean, ledger = false): PlayerDTO {
     return {
-      id: p.id, name: p.name, color: p.color, money: Math.round(p.money * 100) / 100, online, tech: [...p.tech], policies: [...(p.policies ?? [])], progress: { ...p.progress }, devUnlimited: p.devUnlimited || undefined,
+      id: p.id, name: p.name, color: p.color, money: Math.round(p.money * 100) / 100, online, ...(p.bot ? { bot: true } : {}), ...(p.ranks ? { rank: p.ranks.rank } : {}), ...((this.universe || this.charters.length > 1) && this.charterOf(p.id) ? { home: this.charterOf(p.id)!.home } : {}), tech: [...p.tech], policies: [...(p.policies ?? [])], progress: { ...p.progress }, devUnlimited: p.devUnlimited || undefined,
       ledger: ledger ? this.ledgerDTO(p) : undefined, fin: this.financeDTO?.(p),
     };
   }

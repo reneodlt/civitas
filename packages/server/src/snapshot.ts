@@ -1,5 +1,5 @@
 import { CHUNK_SIZE, seededValues, u16ToB64, b64ToU16, i32ToB64, b64ToI32, u8ToB64, b64ToU8, chunkKey, tileKey, parseKey, zoneOf, levelOf, isRoad, kindIdOf, Zone, LifeStage, eduDefaults, isPolicyId, type TransitLine, type SeaGate } from '@msimcity/shared';
-import { World, emptyProgress, lifeDefaults, citizenLater, type Citizen, type Parcel, type Player, type Site } from './world';
+import { World, emptyProgress, lifeDefaults, citizenLater, type Citizen, type Charter, type Parcel, type Player, type Site } from './world';
 import { LIFE, seededAge, ageOf } from './sim/life';
 import { rehire } from './sim/skills';
 import { historyOf, type HistoryJSON } from './history';
@@ -9,7 +9,7 @@ import type { NewsSave } from './sim/news';
 import type { DeathSave } from './sim/death';
 import type { UtilitiesSave } from '@msimcity/shared';
 import type { StreetsSave } from './streets';
-import type { RoadRuleDTO } from '@msimcity/shared';
+import { isUniverseDef, type RoadRuleDTO, type UniverseDef } from '@msimcity/shared';
 
 /**
  * v8: the per-chunk under layer (tunnels and platforms, docs/underground.md), stored only where it is not all zero,
@@ -42,6 +42,8 @@ export interface Snapshot {
   seaGates?: SeaGate[];
   /** a frontier start (World.start, home, charter; docs/first-five.md section 0); optional, absent means the Commons */
   start?: 'frontier'; home?: [number, number]; charter?: { x: number; y: number; w: number; h: number };
+  /** a universe's layout and every charter opened in it with its mayor (docs/multiplayer.md); a single frontier saves neither */
+  universe?: UniverseDef; charters?: Charter[];
   /** mothballed services and yards (World.mothballed, sim/finance.ts) as [x, y] doors; optional, absent when there are none */
   mothballed?: [number, number][];
   /** fires burning or in their aftermath, young buildings' ages, each player's warning fire (sim/fires.ts); optional, absent in older saves */
@@ -85,7 +87,8 @@ export function snapshotOf(w: World): Snapshot {
     stopNames: [...w.stopNames].map(([k, name]) => { const [x, y] = parseKey(k); return [x, y, name] as [number, number, string]; }),
     history: historyOf(w).toJSON(),
     ...(w.seaGates.length ? { seaGates: w.seaGates.map((g) => ({ ...g })) } : {}),
-    ...(w.start === 'frontier' ? { start: 'frontier' as const, ...(w.home ? { home: w.home } : {}), ...(w.charter ? { charter: { ...w.charter } } : {}) } : {}),
+    ...(w.start === 'frontier' ? { start: 'frontier' as const, ...(w.home ? { home: w.home } : {}), ...(w.charter ? { charter: { x: w.charter.x, y: w.charter.y, w: w.charter.w, h: w.charter.h } } : {}) } : {}),
+    ...(w.universe ? { universe: { ...w.universe }, charters: w.charters.map((c) => ({ ...c, home: [c.home[0], c.home[1]] as [number, number] })) } : {}),
     ...(w.streets.size ? { streets: w.streets.toSave() } : {}),
     ...(w.roadRules.size ? { roadRules: w.roadRulesList() } : {}),
     ...(w.mothballed.size ? { mothballed: [...w.mothballed].map((k) => parseKey(k) as [number, number]) } : {}),
@@ -114,7 +117,7 @@ export const readableVersion = (version: number | undefined) => version === VERS
 /** A World from a parsed snapshot (upgraded in place from older formats), or null when the format is unreadable. */
 export function worldFromSnapshot(snap: Snapshot): World | null {
   if (!readableVersion(snap.version)) return null;
-  const w = new World(snap.seed);
+  const w = new World(snap.seed, isUniverseDef(snap.universe) ? { pitch: snap.universe.pitch, max: snap.universe.max } : undefined);
   w.nextId = snap.nextId; w.day = snap.day; w.tick = snap.tick;
   for (const p of snap.players) w.players.set(p.id, { ...p, tech: p.tech ?? [], progress: { ...emptyProgress(), ...(p.progress ?? {}) }, policies: p.policies?.filter(isPolicyId) });
   for (const p of snap.parcels) w.parcels.set(p.id, p);
@@ -151,6 +154,16 @@ export function worldFromSnapshot(snap: Snapshot): World | null {
     if (Array.isArray(snap.home) && Number.isInteger(snap.home[0]) && Number.isInteger(snap.home[1])) w.home = [snap.home[0], snap.home[1]];
     const ch = snap.charter;
     if (ch && [ch.x, ch.y, ch.w, ch.h].every(Number.isInteger)) w.charter = { x: ch.x, y: ch.y, w: ch.w, h: ch.h };
+    // every charter and its mayor (a universe); a single frontier has the one, held by whoever owns its corner
+    const saved = (snap.charters ?? []).filter((c) => c && [c.x, c.y, c.w, c.h, c.k].every(Number.isInteger) && Array.isArray(c.home) && Number.isInteger(c.home[0]) && Number.isInteger(c.home[1]));
+    if (w.universe && saved.length) {
+      w.charters = saved.map((c) => ({ x: c.x, y: c.y, w: c.w, h: c.h, home: [c.home[0], c.home[1]], k: c.k, ...(typeof c.owner === 'string' && w.players.has(c.owner) ? { owner: c.owner } : {}) }));
+      w.charter = w.charters.find((c) => c.k === 0) ?? w.charter;
+    } else if (w.charter) {
+      const owner = w.parcelAt(w.charter.x, w.charter.y)?.owner;
+      const first: Charter = { ...w.charter, home: w.home ?? [w.charter.x + (w.charter.w >> 1), w.charter.y + (w.charter.h >> 1)], k: 0, ...(owner ? { owner } : {}) };
+      w.charter = first; w.charters = [first];
+    }
   }
   w.streets.load(snap.streets);
   if (Array.isArray(snap.roadRules)) w.loadRoadRules(snap.roadRules);

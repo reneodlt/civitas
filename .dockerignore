@@ -1,0 +1,17 @@
+# Nothing of this machine goes into the image: no worlds, no account bindings, no build output (the image builds its own).
+.git
+.github
+node_modules
+**/node_modules
+**/dist
+**/dist-local
+**/dev-dist
+data
+reddit
+tools
+freesound-downloads
+*.log
+.DS_Store
+.idea
+.env
+.env.*

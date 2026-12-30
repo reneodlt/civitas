@@ -19,6 +19,8 @@ WORKDIR /app
 # DEFAULT_DEMO=<id> (e.g. london) when it runs the image (docs/demo.md, "A public showcase"). With SPECTATE the server builds every
 # sample city at start, one at a time (WARM_DEMOS, default all; KEEP_DEMOS, default DEFAULT_DEMO, stay running), and builds again any
 # whose scenario changed: size the container for one warming child plus the kept ones (docs/demo.md, "Warming and rebuilding").
+# A showcase with a world to play beside it sets SPECTATE=demos, START=universe, MAYORS, BOTS and a sign-in (HANKO_API_URL):
+# docs/multiplayer.md. The universe is /data/world.json, so it needs the volume to outlive the container.
 ENV NODE_ENV=production PORT=8080 WORLD_FILE=/data/world.json
 COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules

@@ -94,10 +94,11 @@ Picked up from here (the audit's item 14, `docs/audit-2026-10.md`, has the wider
    `<hanko-profile>` (passkeys, email) in a panel.
 4. **Session revocation**: tokens are checked at hello only; a socket stays in until it closes. If that matters, re-verify on a
    timer, or ask Hanko's `/sessions/validate` instead of only the JWKS, and close sockets whose session ended.
-5. **The home page** (`landing.ts`): its "This server's live world" join form takes a name; with sign-in on it should say "Sign
-   in to play" and link to `/?go`. Then set our entry in `packages/server/servers.json` to `open`.
+5. ~~**The home page** (`landing.ts`): its "This server's live world" join form takes a name; with sign-in on it should say "Sign
+   in to play".~~ Done with the universe (docs/multiplayer.md): it links to `/?world`. Left: set our entry in
+   `packages/server/servers.json` to `open` once the public server runs one.
 6. **Migration of the existing live world**: turn on `AUTH_CLAIM_EXISTING=1` for a window so current mayors can claim their names,
    then off. Consider an admin CLI to bind or unbind an account by hand (`accounts.json` is plain JSON meanwhile).
-7. **Rate limits** on `POST /api/auth/dev` (and hellos) if a dev server is reachable from the internet; better, keep dev sign-in
-   behind the VPN or basic auth at the proxy.
+7. **Rate limits** on `POST /api/auth/dev` if a dev server is reachable from the internet; better, keep dev sign-in behind the
+   VPN or basic auth at the proxy. (Hellos and intents are limited per connection now: docs/multiplayer.md.)
 8. **Accounts into the planned database** when the JSON snapshot is replaced (README roadmap).

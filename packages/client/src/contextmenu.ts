@@ -3,6 +3,7 @@ import {
   terrainOf, underConstruction, zoneOf, STREET_NAME_MAX, STREET_RULE_DEFS, StreetRule, streetRuleTiles, streetRuleCost, streetAxisAt, busLaneOk, hasFeature, techFor, type CitizenInfo, type ServerMsg, type PurchaseCheck, type RoadInfo,
 } from '@msimcity/shared';
 import type { NetClient } from './net';
+import { displayCss } from './ownerColour';
 import type { ClientWorld } from './world';
 import type { VehicleSel } from './vehicles';
 
@@ -291,7 +292,7 @@ export class ContextMenu {
     const yours = !!parcel && parcel.owner === me;
     const ownerName = parcel ? (w.players.get(parcel.owner)?.name ?? parcel.owner) : '';
     const sub = parcel ? `${parcel.name} · ${yours ? 'yours' : ownerName}` : 'unclaimed land';
-    const swatch = parcel ? `#${(w.players.get(parcel.owner)?.color ?? 0xffffff).toString(16).padStart(6, '0')}` : undefined;
+    const swatch = parcel ? displayCss(w.players.get(parcel.owner)?.color ?? 0xffffff) : undefined;
     if (t === undefined) return { title: 'Not loaded yet', groups: [[{ key: 'focus', label: 'Centre the view here', run: () => d.focus(x, y) }]] };
     const cash = w.myPlayer?.money ?? 0;
     const view: MenuItem = { key: 'focus', label: 'Centre the view here', run: () => d.focus(dx, dy) };

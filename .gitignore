@@ -10,3 +10,4 @@ data/demos/
 .idea/
 packages/client/dev-dist/
 freesound-downloads/
+data/feedback.jsonl

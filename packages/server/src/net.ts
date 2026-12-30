@@ -6,7 +6,7 @@ import {
   isRoad, isBuildable, isGrowable, zoneOf, levelOf, terrainOf, packTile, chunkKey, chunkOf, parseKey, packCitizenFlags, localIndex, isStructureAux,
   u16ToB64, i32ToB64, u8ToB64, hasFeature, techFor, TECH_BY_ID, ALL_TECH_IDS, checkPurchase, ZONE_TOOLS, CIVIC_TOOLS, MANIFEST,
   isMultiTile, planStructure, planRunway, isAirfieldAux, RUNWAY_MAX, isRailAux, isRailStationKind, RAIL_DRAG_MAX, familyOf, subFor, kindManifest, isHarbourId,
-  isJunctionAux, isRingAux, isIslandAux, planRoundabout, planFlyover, planMiniRoundabout, planBigRoundabout, planInterchange, isMiniAux, isBigIslandAux,
+  isJunctionAux, isRingAux, isIslandAux, planRoundabout, planFlyover, planMiniRoundabout, planBigRoundabout, planInterchange, isMiniAux, isBigIslandAux, isFlyoverAux,
   isRingClassAux, isDeckClassAux, isDividedAux, junctionArmAt, pelicanProblem,
   armState, nextArmState, withArmState, ARM_WORDS, TURN_RULE_COST, PELICAN_COST, type JunctionPlan,
   isBridgeAux, BRIDGE_STYLE_NAMES,
@@ -14,8 +14,9 @@ import {
   isMetroStationKind, CITIZEN_UNDER, isFerryPierKind, CAMP_KIND, type RecoverAction, Cause, nameFor,
   planRoad, isRoadClass, ROAD_CLASSES, CLASS_JUNCTION, describeDemolition, ROAD_DRAG_MAX, ROAD_UNDO_MS, MSG_ROAD_MONEY, cleanStreetName, type RoadEnv,
   STREET_RULE_BY_ID, StreetRule, isStreetRuleId, busLaneProblem, GATEWAY_OF, MOTORWAY_KIND, VISITOR_LIMIT_SHARE,
+  onStrip, slotAt, RANKS, trackDragPath, bridgeSpanAt, type MayorInfo, type UniverseInfo,
 } from '@msimcity/shared';
-import { World, emptyStats, DEV_FUNDS, untkey, tkey, type Player } from './world';
+import { World, emptyStats, DEV_FUNDS, untkey, tkey, type Player, type Charter } from './world';
 import type { Simulation } from './sim/simulation';
 import { interiorLots } from './sim/blocks';
 import type { Airports } from './sim/airports';
@@ -25,6 +26,7 @@ import type { Metro } from './sim/metro';
 import type { Ferry } from './sim/ferry';
 import { Onboarding } from './goals';
 import { Ranks } from './ranks';
+import { openCharter } from './seed';
 import { historyOf, type History } from './history';
 import { MapSummaries } from './worldmap';
 import { setPolicy } from './policies';
@@ -39,6 +41,14 @@ import { ISSUE_TUNING, OVERLAY_COUNT, Issue } from '@msimcity/shared';
 
 interface Client {
   conn: Conn; player: Player | null; subs: Set<string>; lastHint: number;
+  /** a mayor the server plays (Net.addBot): no rate limit, and not counted among the people connected */
+  bot?: boolean;
+  /** when the rate refusal was last said (ms) */
+  lastSlow: number;
+  /** hellos heard on this connection (HELLO_MAX) */
+  hellos: number;
+  /** the intent allowance (GameConfig.rate): what is left, and when it was last topped up (ms) */
+  allow: number; allowAt: number;
   /** builder hints (builderHints): tick of the last one, and the player's `built` counter and the tick it was last seen to move */
   builderHint: number; builtSeen: number; builtMoved: number;
   /** the last goals message sent (goals.ts), so only changes go out */
@@ -83,6 +93,12 @@ export interface GameConfig {
   /** a read-only showcase (SPECTATE=1, docs/demo.md "A public showcase"): only the READ_ONLY intents are answered, every other one
    *  is refused with a toast; no onboarding, and a visitor's player record goes again when they leave */
   spectate?: boolean;
+  /** a universe (docs/multiplayer.md): how many of its charters are kept for mayors the server plays (bots.ts). They are
+   *  spread among the others (botSlot), so a person who joins has a town beside theirs. Left out: none are kept. */
+  bots?: number;
+  /** the intent allowance for each connection (docs/multiplayer.md): a server on the internet sets it (index.ts, RATE_DEFAULT).
+   *  Left out there is none: a local game is its player's own, and a load test plays hours in seconds of real time. */
+  rate?: { burst: number; perSecond: number };
   /** sign-in (auth.ts, docs/accounts.md): when set, a hello must carry a session token, and the account it names decides the
    *  player; the name typed is used only once, to make an account's mayor. Left out: the name is the identity, as before. */
   auth?: AuthHook;
@@ -116,6 +132,18 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 const chunkNum = (cx: number, cy: number) => (cx + 0x200000) * 0x400000 + (cy + 0x200000);
 /** chunkNum of the chunk holding the point (x, y) */
 const agentChunk = (x: number, y: number) => chunkNum(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE));
+
+/**
+ * How fast one connection may send intents that change the world (docs/multiplayer.md): a burst, refilled per second.
+ * A person dragging tools sends a few a second; a script that floods is told to slow down and its intents are dropped.
+ * Looking (READ_ONLY) is never limited here: subscriptions have their own cap (MAX_SUBS).
+ */
+export const RATE_DEFAULT = { burst: 40, perSecond: 12 };
+const RATE_REFUSAL = 'Slow down: too many changes at once';
+/** hellos one connection may send before it is closed */
+const HELLO_MAX = 30;
+const FULL_REFUSAL = (max: number) => `This world has ${max === 1 ? 'the one mayor' : `all the ${max} mayors`} it takes. Try again later, or play your own city from the home page`;
+const STRIP_REFUSAL = 'That is the regional road and its gates: nobody can change them';
 
 /** shortest gap between two line previews for one client (editLine) */
 const PREVIEW_MS = 100;
@@ -177,16 +205,60 @@ export class Net {
     this.map = new MapSummaries(w);
     source.onConnection((raw) => {
       if (!this.accepting) { raw.close(1013, 'starting'); return; }
-      const conn = this.counting(raw);
-      const c: Client = { conn, player: null, subs: new Set(), lastHint: 0, builderHint: -Infinity, builtSeen: -1, builtMoved: 0 };
-      this.clients.add(c);
-      conn.onMessage((data) => {
-        let msg: ClientMsg;
-        try { msg = JSON.parse(data); } catch { return; }
-        try { this.handle(c, msg); } catch (e) { console.error('handler error', e); }
-      });
-      conn.onClose(() => { this.clients.delete(c); this.w.playersDirty = true; if (c.player) this.leave(c.player.id); });
+      this.accept(raw);
     });
+  }
+
+  private accept(raw: Conn): Client {
+    const conn = this.counting(raw);
+    const c: Client = { conn, player: null, subs: new Set(), lastHint: 0, builderHint: -Infinity, builtSeen: -1, builtMoved: 0, allow: this.cfg.rate?.burst ?? 0, allowAt: Date.now(), lastSlow: 0, hellos: 0 };
+    this.clients.add(c);
+    conn.onMessage((data) => {
+      let msg: ClientMsg;
+      try { msg = JSON.parse(data); } catch { return; }
+      try { this.handle(c, msg); } catch (e) { console.error('handler error', e); }
+    });
+    conn.onClose(() => { this.clients.delete(c); this.w.playersDirty = true; if (c.player) this.leave(c.player.id); });
+    return c;
+  }
+
+  /**
+   * A mayor the server plays (bots.ts, docs/multiplayer.md) joins over a connection of its own: no hello and no sign-in,
+   * but from there on it is a client like any other, with the same intents, rules, money and charter as a person.
+   * The player is marked as a bot for good. False when the world has no room for another mayor.
+   */
+  addBot(raw: Conn, id: string, name: string): boolean {
+    const was = this.w.players.get(id);
+    if (was && !was.bot) return false; // a person got that id first: their town is theirs, and this bot sits out
+    if (!this.roomFor(id, true)) return false;
+    const c = this.accept(raw);
+    c.bot = true;
+    this.enter(c, id, name);
+    c.player!.bot = true;
+    this.w.playersDirty = true;
+    return true;
+  }
+
+  /** The slots a universe keeps for the server's mayors: two in every three after the first, so each person's row has a bot's beside it. */
+  private botSlots(): Set<number> {
+    const u = this.w.universe, out = new Set<number>();
+    for (let i = 0; u && i < (this.cfg.bots ?? 0); i++) { const k = 1 + i + Math.floor(i / 2); if (k < u.max) out.add(k); }
+    return out;
+  }
+  /** A universe's lowest slot nobody holds that a person (or, with `bot`, a server's mayor) may take, or -1. */
+  private freeSlot(bot: boolean): number {
+    const w = this.w, u = w.universe;
+    if (!u) return -1;
+    const kept = this.botSlots(), taken = new Set<number>();
+    for (const ch of w.charters) if (ch.owner || w.parcelIdAt(ch.x, ch.y) !== 0) taken.add(ch.k);
+    for (let k = 0; k < u.max; k++) if (!taken.has(k) && kept.has(k) === bot) return k;
+    if (bot) for (let k = 0; k < u.max; k++) if (!taken.has(k)) return k; // more bots than were kept for: any slot
+    return -1;
+  }
+  /** Whether `id` can enter: a universe takes a fixed number of mayors (each needs a charter); anywhere else there is always room. */
+  private roomFor(id: string, bot = false) {
+    const w = this.w;
+    return !w.universe || w.start !== 'frontier' || w.players.has(id) || this.freeSlot(bot) >= 0;
   }
 
   /** every frame to a client passes through here, whatever sends it: the tick's messages and bytes are counted for the perf readout */
@@ -222,10 +294,15 @@ export class Net {
   // ---- inbound ---------------------------------------------------------------
 
   private handle(c: Client, m: ClientMsg) {
-    if (m.t === 'hello') return this.cfg.auth ? void this.signedHello(c, this.cfg.auth, m.name, m.token) : this.hello(c, m.name);
+    if (m.t === 'hello') {
+      // a page says hello once, and again for a name or a fresh sign-in: a connection that keeps at it is not a page (each signed hello checks a token)
+      if (++c.hellos > HELLO_MAX) { if (c.conn.open) c.conn.close(1008, 'too many hellos'); return; }
+      return this.cfg.auth ? void this.signedHello(c, this.cfg.auth, m.name, m.token) : this.hello(c, m.name);
+    }
     if (m.t === 'ping') return this.send(c, { t: 'pong', n: m.n });
     if (!c.player) return;
     if (this.cfg.spectate && !READ_ONLY.has(m.t)) return this.toast(c, SPECTATE_REFUSAL);
+    if (this.cfg.rate && !c.bot && !READ_ONLY.has(m.t) && !this.allowed(c, this.cfg.rate)) return;
     // administration (sim/finance.ts): building, buying, zoning, roads, research and lines stop; bulldozing, parcel
     // settings and the recovery plan still work
     if (c.player.admin) { const no = adminRefusal(m); if (no) return this.toast(c, no); }
@@ -331,7 +408,26 @@ export class Net {
   private hello(c: Client, rawName: string) {
     const n = this.nameAndId(rawName);
     if (typeof n === 'string') return this.toast(c, n);
+    if (this.botNamed(n)) return this.toast(c, 'That mayor is played by the server. Please choose another name.');
+    if (!this.cfg.spectate && !this.roomFor(n.id)) return this.toast(c, FULL_REFUSAL(this.w.universe!.max));
+    // one new mayor a connection: a page that founds a town and says hello again under another name would take a second charter
+    if (this.w.universe && c.player && c.player.id !== n.id && !this.w.players.has(n.id)) return this.toast(c, `You are ${c.player.name} here already: one town a mayor`);
     this.enter(c, n.id, n.name);
+  }
+  /** The intent allowance (GameConfig.rate): true when this one may go ahead. The refusal is said once per second at most. */
+  private allowed(c: Client, rate: { burst: number; perSecond: number }): boolean {
+    const now = Date.now();
+    c.allow = Math.min(rate.burst, c.allow + (Math.max(0, now - c.allowAt) / 1000) * rate.perSecond); // never less for a clock that stepped back
+    c.allowAt = now;
+    if (c.allow >= 1) { c.allow--; return true; }
+    if (Math.abs(now - c.lastSlow) > 1000) { c.lastSlow = now; this.toast(c, RATE_REFUSAL); }
+    return false;
+  }
+  /** Is that a name one of the server's own mayors goes by (their player, or the same name as a person would type it)? Never a person's to take. */
+  private botNamed(n: { name: string; id: string }) {
+    if (this.w.players.get(n.id)?.bot) return true;
+    for (const p of this.w.players.values()) if (p.bot && p.name.toLowerCase() === n.name.toLowerCase()) return true;
+    return false;
   }
   /** A typed mayor name and its player id, or why it cannot be one. */
   private nameAndId(rawName: unknown): { name: string; id: string } | string {
@@ -352,11 +448,13 @@ export class Net {
     if (!c.conn.open) return; // gone while the token was checked
     if (!who) return this.send(c, { t: 'auth', need: 'signIn', msg: 'Your sign-in has expired. Please sign in again.' });
     const acc = auth.accountOf(who.sub);
-    if (acc) return this.enter(c, acc.player, acc.name);
+    if (acc && this.w.players.get(acc.player)?.bot) return this.send(c, { t: 'auth', need: 'name', msg: 'That mayor is played by the server now. Please choose another name.' }); // bound in an earlier world
+    if (acc) return this.roomFor(acc.player) ? this.enter(c, acc.player, acc.name) : this.send(c, { t: 'auth', need: 'name', msg: FULL_REFUSAL(this.w.universe!.max) }); // an account from an earlier world, and this one is full
     if (!String(rawName ?? '').trim()) return this.send(c, { t: 'auth', need: 'name' });
     const n = this.nameAndId(rawName);
     if (typeof n === 'string') return this.send(c, { t: 'auth', need: 'name', msg: n });
-    if (auth.holderOf(n.id) || (this.w.players.has(n.id) && !auth.claimExisting)) return this.send(c, { t: 'auth', need: 'name', msg: 'That mayor name is taken. Please choose another.' });
+    if (auth.holderOf(n.id) || this.botNamed(n) || (this.w.players.has(n.id) && !auth.claimExisting)) return this.send(c, { t: 'auth', need: 'name', msg: 'That mayor name is taken. Please choose another.' });
+    if (!this.roomFor(n.id)) return this.send(c, { t: 'auth', need: 'name', msg: FULL_REFUSAL(this.w.universe!.max) });
     auth.bind(who, n.id, n.name);
     this.enter(c, n.id, n.name);
   }
@@ -365,7 +463,7 @@ export class Net {
     if (this.cfg.spectate && !this.w.players.has(id)) this.visitors.add(id);
     const newcomer = !this.w.players.has(id);
     c.player = this.w.getOrCreatePlayer(id, name, this.w.start === 'frontier' ? FRONTIER_MONEY : START_MONEY);
-    if (newcomer && this.w.start === 'frontier') this.charter(c.player);
+    if (newcomer && this.w.start === 'frontier' && !this.visitors.has(id)) this.charter(c.player, !!c.bot); // a visitor to a read-only world only looks
     if (this.cfg.sandbox && !this.cfg.spectate) { // a test city is a sandbox: every technology and an endless treasury for whoever joins
       c.player.tech = [...new Set([...c.player.tech, ...ALL_TECH_IDS])];
       c.player.devUnlimited = true;
@@ -375,7 +473,8 @@ export class Net {
     this.w.playersDirty = true;
     this.send(c, {
       t: 'welcome', you: c.player.id, seed: this.w.seed, day: this.w.day, ...(this.cfg.sandbox ? { sandbox: true } : {}), ...(this.cfg.spectate ? { spectate: true } : {}),
-      ...(this.w.start === 'frontier' ? { start: 'frontier' as const, ...(this.w.home ? { home: this.w.home } : {}) } : {}),
+      ...(this.w.start === 'frontier' ? { start: 'frontier' as const, ...(this.w.charterOf(c.player.id)?.home ?? this.w.home ? { home: this.w.charterOf(c.player.id)?.home ?? this.w.home } : {}) } : {}),
+      ...(this.w.universe ? { universe: this.w.universe } : {}),
       players: this.playerDTOs(true),
       parcels: [...this.w.parcels.values()].map((p) => this.w.parcelDTO(p)),
     });
@@ -565,6 +664,7 @@ export class Net {
       const x = Math.floor(Number(pair?.[0])), y = Math.floor(Number(pair?.[1]));
       if (Number.isFinite(x) && Number.isFinite(y)) path.push([x, y]);
     }
+    { const no = path.length >= 2 ? this.heldPath(p, trackDragPath(path[0], path[path.length - 1])) : null; if (no) return this.toast(c, no); } // the line's own path (Utilities.lay), not the tiles sent
     const r = u.lay(p, tool === 'pylons' ? 'overhead' : 'buried', path);
     if (typeof r === 'string') return this.toast(c, r);
     this.toast(c, `${tool === 'pylons' ? 'Pylons' : 'Buried cable'} laid: ${r.tiles.length / 2} tiles. The networks join at the next hour`, 'info');
@@ -627,16 +727,100 @@ export class Net {
 
   /**
    * A frontier's free charter (seed.ts seedFrontier, docs/first-five.md section 0): the land round the road end goes to
-   * the first player to join, free. Later players buy land as anywhere.
+   * the first player to join, free; later players buy land as anywhere. In a universe (docs/multiplayer.md) every
+   * mayor gets one: the first that is free, or the next slot, opened for them with its road in and gate.
    */
-  private charter(p: Player) {
-    const ch = this.w.charter;
-    if (!ch || this.w.parcelIdAt(ch.x, ch.y) !== 0) return;
-    const parcel = { id: this.w.nextId++, owner: p.id, name: `${p.name}'s charter`, x: ch.x, y: ch.y, w: ch.w, h: ch.h, taxRate: DEFAULT_TAX, stats: emptyStats() };
-    this.w.parcels.set(parcel.id, parcel);
-    for (let yy = ch.y; yy < ch.y + ch.h; yy++) for (let xx = ch.x; xx < ch.x + ch.w; xx++) this.w.setParcelId(xx, yy, parcel.id);
-    this.w.recountRoads(parcel.id);
-    this.w.dirtyParcels.add(parcel.id);
+  private charter(p: Player, bot = false) {
+    const w = this.w;
+    let ch: Charter | null | undefined;
+    if (w.universe) { const k = this.freeSlot(bot); ch = k < 0 ? null : w.charters.find((q) => q.k === k) ?? openCharter(w, k); }
+    else ch = w.charters.find((q) => !q.owner && w.parcelIdAt(q.x, q.y) === 0);
+    if (!ch) return;
+    ch.owner = p.id;
+    const parcel = { id: w.nextId++, owner: p.id, name: `${p.name}'s charter`, x: ch.x, y: ch.y, w: ch.w, h: ch.h, taxRate: DEFAULT_TAX, stats: emptyStats() };
+    w.parcels.set(parcel.id, parcel);
+    for (let yy = ch.y; yy < ch.y + ch.h; yy++) for (let xx = ch.x; xx < ch.x + ch.w; xx++) w.setParcelId(xx, yy, parcel.id);
+    w.recountRoads(parcel.id);
+    w.dirtyParcels.add(parcel.id);
+  }
+
+  /**
+   * Why this player may not change unclaimed land at (x, y), or null (docs/multiplayer.md). In a universe the strip
+   * with the regional road and the gates is nobody's to change, and the land held for a charter, the road in across
+   * it included, is its mayor's alone. Everywhere, a public road beside someone's land is not a stranger's to take up
+   * (`takingUp`: the bulldozer), since that road is how their town is reached.
+   */
+  private held(p: Player, x: number, y: number, takingUp = false): string | null {
+    if (this.cfg.sandbox) return null;
+    const w = this.w, u = w.universe;
+    if (u && w.start === 'frontier') {
+      if (onStrip(x)) return STRIP_REFUSAL;
+      const k = slotAt(x, y, u);
+      if (k >= 0 && w.charterOf(p.id)?.k === k) return null; // their own held land: a neighbour who buys up to its edge gets no say in it
+      if (k >= 0) {
+        const ch = w.charters.find((q) => q.k === k), owner = ch?.owner ? w.players.get(ch.owner) : undefined;
+        return owner ? `That land is held for ${owner.name}'s charter` : 'That land is held for a charter nobody has taken yet';
+      }
+    }
+    if (takingUp && isRoad(w.getTile(x, y))) {
+      // anyone whose own land the road touches may: a road between two neighbours is either's
+      const b = this.beside(p, x, y);
+      if (!b.mine && b.other) return b.other;
+    }
+    return null;
+  }
+  /** Why this player may not take up or remake the road at (x, y), or null: another's land, or unclaimed land that held() keeps from them. */
+  private takeUp(p: Player, x: number, y: number): string | null {
+    const q = this.w.parcelAt(x, y);
+    return q ? (this.mayEdit(p, q.owner) ? null : 'Not your land') : this.held(p, x, y, true);
+  }
+  /** The tiles of the roundabout, flyover or interchange that (x, y) is part of: its junction tiles that touch, corner to corner, from there. */
+  private junctionTiles(x: number, y: number): [number, number][] {
+    const part = (tx: number, ty: number) => { const a = this.w.auxAt(tx, ty); return isJunctionAux(a) || isRingClassAux(a) || isDeckClassAux(a) || isBigIslandAux(a); };
+    const out: [number, number][] = [[x, y]], seen = new Set<number>([tkey(x, y)]);
+    { const a = this.w.auxAt(x, y); if (isMiniAux(a) || isFlyoverAux(a)) return out; } // one tile each, however close the next one stands
+    for (let i = 0; i < out.length && out.length < 120; i++) {
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const tx = out[i][0] + dx, ty = out[i][1] + dy, k = tkey(tx, ty);
+        if (!seen.has(k) && part(tx, ty)) { seen.add(k); out.push([tx, ty]); }
+      }
+    }
+    return out;
+  }
+  /** Whose land touches the tile (x, y): this player's (`mine`), and the refusal a stranger gets when somebody else's does (`other`). */
+  private beside(p: Player, x: number, y: number): { mine: boolean; other: string | null } {
+    let mine = false, other: string | null = null;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const q = this.w.parcelAt(x + dx, y + dy);
+      if (q && this.mayEdit(p, q.owner)) mine = true;
+      else if (q) other ??= `That road serves ${this.w.players.get(q.owner)?.name ?? q.owner}'s land: it is theirs to take up, not yours`;
+    }
+    return { mine, other };
+  }
+  /**
+   * takeUp() for a bridge or junction, which goes whole: no tile of it on another's parcel or on land held from this
+   * player, and where it stands on public land beside somebody's, this player's own land touches it somewhere (a
+   * bridge between two neighbours' banks is either's, as a road between them is).
+   */
+  private takeUpAll(p: Player, tiles: [number, number][]): string | null {
+    let mine = false, other: string | null = null;
+    for (const [x, y] of tiles) {
+      const q = this.w.parcelAt(x, y);
+      if (q) { if (!this.mayEdit(p, q.owner)) return 'Not your land'; mine = true; continue; }
+      const no = this.held(p, x, y);
+      if (no) return no;
+      const u = this.w.universe;
+      if (u && this.w.start === 'frontier' && slotAt(x, y, u) >= 0) { mine = true; continue; } // held() let it by: their own held land
+      const b = this.beside(p, x, y);
+      if (b.mine) mine = true;
+      other ??= b.other;
+    }
+    return mine || this.cfg.sandbox ? null : other;
+  }
+  /** held() for a drag over land nobody owns: the first refusal along the path. */
+  private heldPath(p: Player, path: [number, number][]): string | null {
+    for (const [x, y] of path) { if (this.w.parcelIdAt(x, y) !== 0) continue; const no = this.held(p, x, y); if (no) return no; }
+    return null;
   }
 
   /** `dev`: the client has ?dev and this is not a production server, so technology locks are skipped (for testing). */
@@ -667,6 +851,8 @@ export class Net {
           // a deck tile takes the whole bridge with it, for nothing back
           const q = this.w.parcelAt(x, y);
           if (q && !this.mayEdit(p, q.owner)) { this.toast(c, 'Not your land'); return; }
+          // the whole span goes, so every deck tile in reach must be this player's to take up, not only the one clicked
+          { const sp = bridgeSpanAt(x, y, (tx, ty) => this.w.auxAt(tx, ty)), span: [number, number][] = []; for (let i = 0; sp && i < sp.len; i++) span.push([sp.x0 + sp.dx * i, sp.y0 + sp.dy * i]); const no = this.takeUpAll(p, span); if (no) { this.toast(c, no); return; } }
           const touched = new Set<number>();
           for (let d = -12; d <= 12; d++) for (const [qx, qy] of [[x + d, y], [x, y + d]]) { const q = this.w.parcelIdAt(qx, qy); if (q) touched.add(q); }
           this.w.removeBridge(x, y);
@@ -676,6 +862,7 @@ export class Net {
       }
       const parcel = this.w.parcelAt(x, y);
       const ownsIt = !!parcel && this.mayEdit(p, parcel.owner);
+      if (!parcel) { const no = this.held(p, x, y, tool === 'bulldoze'); if (no) { this.toast(c, no); return; } }
       let cost = 0;
       let apply: () => void;
       const need = dev ? null : this.locked(p, tool);
@@ -753,6 +940,8 @@ export class Net {
           // A big roundabout's ring stays as streets, its island bare; an interchange's deck goes, the motorway whole again
           const touched = new Set<number>();
           for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const q = this.w.parcelIdAt(x + dx, y + dy); if (q) touched.add(q); }
+          // the whole junction goes back to a crossroads: every tile of it must be this player's to take up
+          if (!dev) { const no = this.takeUpAll(p, this.junctionTiles(x, y)); if (no) { this.toast(c, no); return; } }
           apply = () => { this.w.removeJunction(x, y); for (const q of touched) recount.add(q); };
         } else if (isRailAux(this.w.auxAt(x, y))) {
           // railway track is lifted for free; the neighbours' joints to it go too, and lines over it stop (sim/rail.ts)
@@ -806,7 +995,7 @@ export class Net {
       tile: (x, y) => this.w.getTile(x, y),
       aux: this.auxFn,
       kindId: (x, y) => this.w.kindIdAt(x, y),
-      land: (x, y) => { const q = this.w.parcelAt(x, y); return q ? (this.mayEdit(p, q.owner) ? null : 'Not your land') : pw ? `${pw} is needed to lay roads outside your own land` : null; },
+      land: (x, y) => { const q = this.w.parcelAt(x, y); return q ? (this.mayEdit(p, q.owner) ? null : 'Not your land') : this.held(p, x, y) ?? (pw ? `${pw} is needed to lay roads outside your own land` : null); },
       claimed: (x, y) => this.w.parcelIdAt(x, y) !== 0,
       structure: (x, y) => { const s = this.w.structureAt(x, y); return s ? KIND_NAMES[s.kind] : undefined; },
       bridgeLock: dev ? null : this.locked(p, 'bridges'),
@@ -833,8 +1022,10 @@ export class Net {
     const plan = planRoad(path, this.roadEnv(p, dev), { cls, demolish, budget: this.w.spendable(p) });
     const recount = new Set<number>();
     const undo: RoadUndo = { at: this.now(), tiles: [], classes: [], bridges: [], refund: 0, beside: new Set() };
+    let barred = 0, barredCost = 0;
     for (const tp of plan.tiles) {
       if (tp.state === 'upgrade') {
+        if (!dev) { const no = this.takeUp(p, tp.x, tp.y); if (no) { if (!barred++) this.toast(c, no); barredCost += tp.cost; continue; } } // a road's class is its owner's to change (planRoad asks about land only for new road)
         const was = this.w.auxAt(tp.x, tp.y);
         if (this.upgradeRoad(tp.x, tp.y, tp.byte ?? 0)) { undo.classes.push({ x: tp.x, y: tp.y, was, now: this.w.auxAt(tp.x, tp.y) }); undo.refund += tp.cost; const q = this.w.parcelIdAt(tp.x, tp.y); if (q) recount.add(q); }
         continue;
@@ -863,7 +1054,7 @@ export class Net {
       this.toast(c, `${style[0].toUpperCase()}${style.slice(1)} built for $${b.plan.cost}: ${b.run.length} tile${b.run.length === 1 ? '' : 's'} over the water`, 'info');
     }
     for (const id of recount) this.w.recountRoads(id);
-    if (plan.cost) this.w.credit(p.id, -plan.cost, 'build');
+    if (plan.cost - barredCost > 0) this.w.credit(p.id, -(plan.cost - barredCost), 'build'); // nothing for a change of class that was refused
     if (undo.tiles.length || undo.bridges.length || undo.classes.length) {
       // what stands beside the new road now: a building that appears beside it later makes the drag too late to undo
       for (const u of undo.tiles) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (this.standing(u.x + dx, u.y + dy)) undo.beside.add(tkey(u.x + dx, u.y + dy));
@@ -962,6 +1153,7 @@ export class Net {
       if (t === undefined || !isRoad(t)) continue;
       const q = this.w.parcelAt(x, y);
       if (q ? !this.mayEdit(p, q.owner) : !pub) { why ??= q ? 'Not your street' : 'Public road: research Public works to set rules on it'; continue; }
+      if (!q) { const no = this.held(p, x, y); if (no) { why ??= no; continue; } }
       ok.push([x, y]);
     }
     if (!ok.length) return this.toast(c, why ?? 'Click a street');
@@ -1102,7 +1294,7 @@ export class Net {
     const env = {
       tile: (tx: number, ty: number) => this.w.getTile(tx, ty),
       aux: (tx: number, ty: number) => this.w.auxAt(tx, ty),
-      land: (tx: number, ty: number) => { const q = this.w.parcelAt(tx, ty); return q ? (this.mayEdit(p, q.owner) ? null : 'Not your land') : pub ? null : 'Buy this land first (or research Public works)'; },
+      land: (tx: number, ty: number) => { const q = this.w.parcelAt(tx, ty); return q ? (this.mayEdit(p, q.owner) ? null : 'Not your land') : this.held(p, tx, ty) ?? (pub ? null : 'Buy this land first (or research Public works)'); },
     };
     // the roundabout tool on an avenue's junction builds the big two-lane ring (R4), which needs Avenues too
     const big = tool === 'roundabout' && this.avenueJunction(x, y);
@@ -1146,6 +1338,7 @@ export class Net {
     const { g, arm } = r;
     const q = this.w.parcelAt(g.x, g.y);
     if (q ? !this.mayEdit(p, q.owner) : !(dev || !this.locked(p, 'publicRoads'))) return this.toast(c, q ? 'Not your junction' : 'Buy this land first (or research Public works)');
+    if (!q) { const no = this.held(p, g.x, g.y) ?? this.held(p, x, y); if (no) return this.toast(c, no); }
     const rule = this.w.roadRuleAt(g.x, g.y), next = nextArmState(armState(rule, arm));
     const cost = next === 'none' ? 0 : TURN_RULE_COST;
     if (this.w.spendable(p) < cost) return this.toast(c, this.w.shortOf(p, cost, 'for a sign'));
@@ -1167,6 +1360,7 @@ export class Net {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     const q = this.w.parcelAt(x, y);
     if (q ? !this.mayEdit(p, q.owner) : !(dev || !this.locked(p, 'publicRoads'))) return this.toast(c, q ? 'Not your land' : 'Buy this land first (or research Public works)');
+    if (!q) { const no = this.held(p, x, y); if (no) return this.toast(c, no); }
     const rule = this.w.roadRuleAt(x, y);
     if (rule?.pelican) { this.w.setRoadRule(x, y, { ...rule, pelican: undefined }); return this.toast(c, 'Signal crossing taken away', 'info'); }
     const why = pelicanProblem(this.ruleEnv, x, y);
@@ -1205,6 +1399,7 @@ export class Net {
       const x = Math.floor(Number(pair?.[0])), y = Math.floor(Number(pair?.[1]));
       if (Number.isFinite(x) && Number.isFinite(y)) path.push([x, y]);
     }
+    { const no = this.heldPath(p, path); if (no) return this.toast(c, no); }
     const r = this.rail.paint(p, path, this.cfg.sandbox);
     this.toast(c, r.msg, r.ok ? 'info' : 'error');
   }
@@ -1658,7 +1853,30 @@ export class Net {
     return { migIn: t.in, migOut: t.out, migWaiting: t.waiting };
   }
 
-  get connections() { return this.clients.size; }
+  /** people connected (the mayors the server plays are not counted: an idle world is one nobody is watching) */
+  get connections() { let n = 0; for (const c of this.clients) if (!c.bot) n++; return n; }
+  /** people who are in the world as mayors right now (not bots, not visitors, not a page still at the join card): the bots only play while there is one (bots.ts) */
+  get mayorsOn() { let n = 0; for (const c of this.clients) if (!c.bot && c.player && !this.visitors.has(c.player.id)) n++; return n; }
+
+  /**
+   * The shared world as a server tells it to someone who has not signed in (GET /api/universe, docs/multiplayer.md):
+   * every mayor with their rank and residents, who is a bot, who is on, and how many charters are left.
+   */
+  roster(): UniverseInfo {
+    const w = this.w, u = w.universe;
+    const mayors: MayorInfo[] = [];
+    for (const p of w.players.values()) {
+      if (p.id === 'sys' || this.visitors.has(p.id)) continue;
+      const ch = w.charterOf(p.id);
+      let home: [number, number] = ch?.home ?? w.home ?? [0, 0];
+      if (!ch) { let area = 0; for (const q of w.parcels.values()) if (q.owner === p.id && q.w * q.h > area) { area = q.w * q.h; home = [q.x + (q.w >> 1), q.y + (q.h >> 1)]; } }
+      mayors.push({ name: p.name, color: p.color, online: this.isOnline(p.id), ...(p.bot ? { bot: true } : {}), rank: Math.min(RANKS.length - 1, p.ranks?.rank ?? 0), residents: p.progress.housed ?? 0, home });
+    }
+    mayors.sort((a, b) => b.residents - a.residents || a.name.localeCompare(b.name));
+    let free = -1;
+    if (u) { const kept = this.botSlots(), held = new Set(w.charters.filter((c) => c.owner || w.parcelIdAt(c.x, c.y) !== 0).map((c) => c.k)); free = 0; for (let k = 0; k < u.max; k++) if (!kept.has(k) && !held.has(k)) free++; }
+    return { mayors, free, max: u?.max ?? -1, day: w.day };
+  }
 
   // ---- issue bubbles, the problems list and the overlays (sim/issues.ts, overlays.ts, shared/src/issues.ts) ----------
 
